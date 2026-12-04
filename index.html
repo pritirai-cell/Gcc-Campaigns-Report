@@ -1,0 +1,66 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="robots" content="noindex, nofollow">
+<title>GCC Projects · Performance</title>
+<link rel="icon" href="assets/img/favicon.png">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=IBM+Plex+Sans:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="assets/styles.css">
+</head>
+<body>
+
+<div id="login" class="login" hidden>
+  <div class="login-card">
+    <div class="brands">
+      <img src="assets/img/propertypistol-logo.png" alt="PropertyPistol" height="30">
+    </div>
+    <div class="login-head">
+      <p class="eyebrow">Mandate performance report</p>
+      <h1>GCC Projects</h1>
+      <p class="muted">Dubai · Sharjah · Ajman</p>
+    </div>
+    <form id="loginForm" class="form" autocomplete="on">
+      <label><span>Username</span><input id="user" name="username" autocomplete="username" required></label>
+      <label><span>Password</span><input id="pass" name="password" type="password" autocomplete="current-password" required></label>
+      <p id="loginErr" class="err" role="alert"></p>
+      <button class="btn btn-ink btn-block" type="submit">Sign in</button>
+    </form>
+    <p class="login-foot">Reporting by PropertyPistol for GCC developer mandates</p>
+  </div>
+</div>
+
+<div id="app" hidden>
+  <header class="top">
+    <div class="top-in">
+      <div class="brands">
+        <img src="assets/img/propertypistol-logo.png" alt="PropertyPistol" height="26">
+      </div>
+      <div class="top-title">
+        <h1 id="projTitle">GCC Projects</h1>
+        <span id="projSub" class="muted">All GCC projects · Google and Meta performance</span>
+      </div>
+      <label class="proj-switch"><span>Project</span><select id="projSel" aria-label="Project"></select></label>
+      <div class="top-meta">
+        <span id="updated" class="small muted"></span>
+        <span id="roleTag" class="tag"></span>
+        <button id="logout" class="btn btn-sm">Sign out</button>
+      </div>
+    </div>
+    <nav id="tabs" class="tabs" aria-label="Sections"></nav>
+  </header>
+  <div id="draftBar" class="draft" hidden></div>
+  <main id="view" class="wrap"></main>
+  <footer class="wrap foot small muted">Leads, QL and status come from the PropertyPistol CRM. Spend comes from the Google Ads and Meta Ads reports, in INR; AED is converted at the rate set under Settings. Site visits, EOI and bookings are entered by the PropertyPistol team.</footer>
+</div>
+
+<div id="toast" class="toast" hidden role="status"></div>
+
+<script src="assets/vendor/chart.umd.min.js"></script>
+<script src="assets/core.js"></script>
+<script src="assets/app.js"></script>
+</body>
+</html>
