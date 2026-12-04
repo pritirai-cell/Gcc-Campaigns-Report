@@ -1,0 +1,542 @@
+/* GCC projects - performance dashboard core
+   File parsing, data merging and metric maths. No DOM access here.
+   All dates are ISO strings (YYYY-MM-DD); date maths is done in UTC so the
+   browser's time zone can never shift a day. */
+(function (root) {
+  'use strict';
+
+  var CHANNELS = [
+    { id: 'gsearch', label: 'Google Search', short: 'Search', paid: true },
+    { id: 'gdg', label: 'Google Demand Gen', short: 'Demand Gen', paid: true },
+    { id: 'meta', label: 'Meta', short: 'Meta', paid: true }
+  ];
+  var CH = {};
+  CHANNELS.forEach(function (c) { CH[c.id] = c; });
+  // Sources not mapped to a performance-marketing channel are dropped from every report.
+  CH.other = { id: 'other', label: 'Not counted', short: 'Not counted', paid: false };
+
+  function emptyPlan() {
+    return {
+      start: '2026-12-01',
+      end: '2026-12-31',
+      rows: {
+        gsearch: { spend: 0, leads: 0, ql: 0, sv: 0, bk: 0 },
+        gdg: { spend: 0, leads: 0, ql: 0, sv: 0, bk: 0 },
+        meta: { spend: 0, leads: 0, ql: 0, sv: 0, bk: 0 }
+      }
+    };
+  }
+  // Each project: id, name, city, keywords (matched against campaign names and the CRM project / enquiry text).
+  function defaultProjects() {
+    return [
+      { id: 'tiger-downtown-ajman', name: 'Tiger Downtown', city: 'Ajman', keywords: ['tiger downtown', 'downtown ajman'] },
+      { id: 'binghatti-dubai', name: 'Binghatti Properties Projects', city: 'Dubai', keywords: ['binghatti'] },
+      { id: 'marsa-al-arab-sharjah', name: 'Al Majid Marsa Al Arab', city: 'Sharjah', keywords: ['marsa al arab', 'al majid'] },
+      { id: 'azizi-florence-sharjah', name: 'Azizi Florence', city: 'Sharjah', keywords: ['azizi florence', 'florence'] },
+      { id: 'lilac-damac-dubai', name: 'Lilac By Damac', city: 'Dubai', keywords: ['lilac'] },
+      { id: 'azizi-venice-dubai', name: 'Azizi Venice', city: 'Dubai', keywords: ['azizi venice', 'venice'] }
+    ].map(function (p) { p.plan = emptyPlan(); return p; });
+  }
+  function defaultData() {
+    return {
+      version: 1,
+      kind: 'gcc',
+      settingsVersion: 1,
+      updatedAt: null,
+      sources: {},
+      projects: defaultProjects(),
+      campaigns: {},
+      spend: [],
+      leads: [],
+      manual: [],
+      settings: {
+        mapping: {
+          'website': 'gsearch',
+          'incoming_call_whatsapp': 'gsearch',
+          'whatsapp': 'gsearch',
+          'google-discovery': 'gdg',
+          'facebook': 'meta'
+        },
+        fbEnquiryToMeta: false,
+        excludeTest: true,
+        excludeBroker: false,
+        aedRate: 25.9
+      }
+    };
+  }
+
+  /* ---------- projects ---------- */
+  // Returns the id of the project whose keyword best matches text (longest keyword wins), or ''.
+  function matchProject(text, projects) {
+    var hay = '-' + campaignKey(text) + '-';
+    var best = '', bestLen = 0;
+    (projects || []).forEach(function (p) {
+      (p.keywords || []).forEach(function (kw) {
+        var k = campaignKey(kw);
+        if (k && hay.indexOf('-' + k + '-') >= 0 && k.length > bestLen) { best = p.id; bestLen = k.length; }
+      });
+    });
+    return best;
+  }
+  function projectById(data, id) { return ((data && data.projects) || []).filter(function (p) { return p.id === id; })[0] || null; }
+
+  /* ---------- dates ---------- */
+  var MONTHS = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
+  var MON_LABEL = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  var DOW = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+
+  function pad(n) { return (n < 10 ? '0' : '') + n; }
+  function iso(y, m, d) {
+    if (!(y > 1990 && y < 2200 && m >= 1 && m <= 12 && d >= 1 && d <= 31)) return null;
+    return y + '-' + pad(m) + '-' + pad(d);
+  }
+  function toUTC(isoStr) { return Date.UTC(+isoStr.slice(0, 4), +isoStr.slice(5, 7) - 1, +isoStr.slice(8, 10)); }
+  function fromUTC(ms) { var t = new Date(ms); return iso(t.getUTCFullYear(), t.getUTCMonth() + 1, t.getUTCDate()); }
+  function addDays(isoStr, n) { return fromUTC(toUTC(isoStr) + n * 86400000); }
+  function dayDiff(a, b) { return Math.round((toUTC(b) - toUTC(a)) / 86400000); }
+  function dow(isoStr) { return new Date(toUTC(isoStr)).getUTCDay(); }
+  function weekStart(isoStr) { var w = dow(isoStr); return addDays(isoStr, -((w + 6) % 7)); }
+  function monthKey(isoStr) { return isoStr.slice(0, 7); }
+  function dateRange(a, b) {
+    var out = [], cur = a, guard = 0;
+    while (cur <= b && guard < 5000) { out.push(cur); var nx = addDays(cur, 1); if (nx <= cur) break; cur = nx; guard++; }
+    return out;
+  }
+  function excelSerial(n) { return fromUTC(Math.round((n - 25569) * 86400000)); }
+
+  function parseDate(v) {
+    if (v == null || v === '') return null;
+    if (typeof v === 'number') return (v > 20000 && v < 80000) ? excelSerial(v) : null;
+    if (v instanceof Date && !isNaN(v)) return iso(v.getUTCFullYear(), v.getUTCMonth() + 1, v.getUTCDate());
+    var s = String(v).trim();
+    var m;
+    if ((m = s.match(/^(\d{4})[-\/.](\d{1,2})[-\/.](\d{1,2})/))) return iso(+m[1], +m[2], +m[3]);
+    if ((m = s.match(/^(\d{1,2})[-\/.](\d{1,2})[-\/.](\d{2,4})/))) {
+      var a = +m[1], b = +m[2], y = +m[3];
+      if (y < 100) y += 2000;
+      if (b > 12 && a <= 12) return iso(y, a, b); // clearly MM/DD
+      return iso(y, b, a); // India: DD-MM-YYYY
+    }
+    if ((m = s.match(/^([A-Za-z]{3,})\.?\s+(\d{1,2}),?\s+(\d{4})/))) {
+      var mi = MONTHS.indexOf(m[1].slice(0, 3).toLowerCase());
+      if (mi >= 0) return iso(+m[3], mi + 1, +m[2]);
+    }
+    if ((m = s.match(/^(\d{1,2})\s+([A-Za-z]{3,})\.?,?\s+(\d{4})/))) {
+      var mj = MONTHS.indexOf(m[2].slice(0, 3).toLowerCase());
+      if (mj >= 0) return iso(+m[3], mj + 1, +m[1]);
+    }
+    if (/^\d{5}(\.\d+)?$/.test(s)) return parseDate(+s);
+    return null;
+  }
+
+  function fmtDay(d, withDow) {
+    if (!d) return '';
+    var s = (+d.slice(8, 10)) + ' ' + MON_LABEL[+d.slice(5, 7) - 1];
+    return withDow ? DOW[dow(d)] + ' ' + s : s;
+  }
+  function fmtDayY(d) { return fmtDay(d) + ' ' + d.slice(0, 4); }
+  function fmtMonth(mk) { return MON_LABEL[+mk.slice(5, 7) - 1] + ' ' + mk.slice(0, 4); }
+  function fmtWeek(ws) { var we = addDays(ws, 6); return fmtDay(ws) + ' to ' + fmtDay(we); }
+
+  /* ---------- text / table reading ---------- */
+  function decodeBytes(buf) {
+    var b = new Uint8Array(buf);
+    var enc = 'utf-8', start = 0;
+    if (b[0] === 0xFF && b[1] === 0xFE) { enc = 'utf-16le'; start = 2; }
+    else if (b[0] === 0xFE && b[1] === 0xFF) { enc = 'utf-16be'; start = 2; }
+    else if (b[0] === 0xEF && b[1] === 0xBB && b[2] === 0xBF) { start = 3; }
+    else {
+      var zeros = 0, n = Math.min(b.length, 400);
+      for (var i = 1; i < n; i += 2) if (b[i] === 0) zeros++;
+      if (n > 10 && zeros > n / 4) enc = 'utf-16le';
+    }
+    return new TextDecoder(enc).decode(b.subarray(start));
+  }
+
+  function detectDelimiter(text) {
+    var lines = text.split(/\r?\n/).slice(0, 12);
+    var best = ',', bestN = -1;
+    [',', '\t', ';'].forEach(function (d) {
+      var mx = 0;
+      lines.forEach(function (l) { var c = l.split(d).length - 1; if (c > mx) mx = c; });
+      if (mx > bestN) { bestN = mx; best = d; }
+    });
+    return best;
+  }
+
+  function parseDelimited(text, delim) {
+    delim = delim || detectDelimiter(text);
+    var rows = [], row = [], field = '', q = false, i = 0, n = text.length;
+    while (i < n) {
+      var c = text[i];
+      if (q) {
+        if (c === '"') {
+          if (text[i + 1] === '"') { field += '"'; i += 2; continue; }
+          q = false; i++; continue;
+        }
+        field += c; i++; continue;
+      }
+      if (c === '"' && field === '') { q = true; i++; continue; }
+      if (c === delim) { row.push(field); field = ''; i++; continue; }
+      if (c === '\r') { i++; continue; }
+      if (c === '\n') { row.push(field); rows.push(row); row = []; field = ''; i++; continue; }
+      field += c; i++;
+    }
+    if (field !== '' || row.length) { row.push(field); rows.push(row); }
+    return rows;
+  }
+
+  // Reads a File/ArrayBuffer into a 2D array. xlsxLib is SheetJS (window.XLSX or require('xlsx')).
+  function readTable(buf, name, xlsxLib) {
+    var lower = (name || '').toLowerCase();
+    var b = new Uint8Array(buf);
+    var isZip = b[0] === 0x50 && b[1] === 0x4B;
+    if (/\.(xlsx|xlsm|xls)$/.test(lower) || isZip) {
+      if (!xlsxLib) throw new Error('Excel reader did not load. Refresh the page and try again.');
+      var wb = xlsxLib.read(b, { type: 'array' });
+      var names = wb.SheetNames.slice();
+      var pick = names.filter(function (s) { return /raw/i.test(s); })[0] || names[0];
+      var sheets = [pick].concat(names.filter(function (s) { return s !== pick; }));
+      return { rows: xlsxLib.utils.sheet_to_json(wb.Sheets[pick], { header: 1, raw: true, defval: '' }), sheet: pick, sheets: sheets, wb: wb, xlsx: xlsxLib };
+    }
+    return { rows: parseDelimited(decodeBytes(buf)) };
+  }
+
+  function norm(h) { return String(h == null ? '' : h).replace(/﻿/g, '').trim().toLowerCase().replace(/\s+/g, ' '); }
+  function campaignKey(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, ''); }
+
+  function findHeader(rows, test) {
+    for (var i = 0; i < Math.min(rows.length, 25); i++) {
+      var h = rows[i].map(norm);
+      var res = test(h);
+      if (res) { res.headerRow = i; return res; }
+    }
+    return null;
+  }
+  function idx(h, names) {
+    for (var k = 0; k < names.length; k++) { var j = h.indexOf(names[k]); if (j >= 0) return j; }
+    return -1;
+  }
+  function money(v) {
+    if (typeof v === 'number') return isFinite(v) ? v : 0;
+    var s = String(v == null ? '' : v).replace(/[₹,\s]|INR|Rs\.?/gi, '');
+    if (s === '' || s === '--' || s === '-') return 0;
+    var n = parseFloat(s);
+    return isFinite(n) ? n : 0;
+  }
+
+  var DATE_COLS = ['day', 'date', 'reporting starts'];
+  var COST_COLS = ['cost', 'amount spent (inr)', 'amount spent', 'spend', 'cost (inr)', 'amount spent (₹)'];
+  var CAMP_COLS = ['campaign', 'campaign name'];
+
+  /* ---------- spend reports ---------- */
+  function googleChannel(type, name) {
+    var t = norm(type), k = campaignKey(name);
+    if (/search/.test(t)) return 'gsearch';
+    if (/demand|discovery/.test(t)) return 'gdg';
+    if (/-s-[a-z]/.test(k)) return 'gsearch';
+    return 'gdg';
+  }
+
+  function parseSpend(table, platform, projects) {
+    var rows = table.rows;
+    var allHeads = rows.slice(0, 25).map(function (r) { return r.map(norm).join('|'); }).join('|');
+    if (/lead number/.test(allHeads)) throw new Error('This is the CRM lead dump. Drop it in the CRM box.');
+    var h = findHeader(rows, function (h) {
+      var d = idx(h, DATE_COLS), c = idx(h, COST_COLS);
+      return (d >= 0 && c >= 0) ? { date: d, cost: c, camp: idx(h, CAMP_COLS), type: idx(h, ['campaign type']), heads: h } : null;
+    });
+    if (!h) throw new Error('Could not find a Day column and a Cost / Amount spent column in this file.');
+    var isMetaShape = h.heads[h.cost].indexOf('amount spent') === 0 && h.type < 0;
+    if (platform === 'google' && isMetaShape) throw new Error('This looks like the Meta report (it has "Amount spent"). Drop it in the Meta box.');
+    if (platform === 'meta' && h.type >= 0) throw new Error('This looks like the Google Ads report (it has "Campaign type"). Drop it in the Google box.');
+
+    var agg = {}, campaigns = {}, lastCamp = '', skipped = 0;
+    for (var i = h.headerRow + 1; i < rows.length; i++) {
+      var r = rows[i];
+      if (!r || !r.length) continue;
+      var camp = h.camp >= 0 ? String(r[h.camp] == null ? '' : r[h.camp]).trim() : '';
+      if (camp) lastCamp = camp; else camp = lastCamp; // Meta formatted sheet leaves campaign blank on child rows
+      if (/^total/i.test(camp)) { skipped++; continue; }
+      var d = parseDate(r[h.date]);
+      if (!d) { skipped++; continue; }
+      var v = money(r[h.cost]);
+      var name = camp || (platform === 'meta' ? 'Meta (no campaign name)' : 'Google (no campaign name)');
+      var key = campaignKey(name);
+      var ch = platform === 'meta' ? 'meta' : googleChannel(h.type >= 0 ? r[h.type] : '', name);
+      if (!campaigns[key]) campaigns[key] = { name: name, ch: ch, type: platform === 'meta' ? 'Meta Ads' : String(h.type >= 0 ? r[h.type] : ''), p: matchProject(name, projects) };
+      var ak = d + '|' + key;
+      agg[ak] = (agg[ak] || 0) + v;
+    }
+    var out = [], from = null, to = null, total = 0;
+    Object.keys(agg).forEach(function (k) {
+      var p = k.split('|');
+      var v = Math.round(agg[k] * 100) / 100;
+      out.push({ d: p[0], c: p[1], v: v });
+      total += v;
+      if (!from || p[0] < from) from = p[0];
+      if (!to || p[0] > to) to = p[0];
+    });
+    if (!out.length) throw new Error('No dated spend rows were found in this file.');
+    out.sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : a.c < b.c ? -1 : 1; });
+    return {
+      rows: out, campaigns: campaigns, from: from, to: to, total: Math.round(total * 100) / 100,
+      mapping: { date: h.heads[h.date], cost: h.heads[h.cost], campaign: h.camp >= 0 ? h.heads[h.camp] : '(none)' },
+      skipped: skipped
+    };
+  }
+
+  // Meta exports sometimes split into "Formatted" and "Raw" sheets; try the others if the first fails.
+  function parseSpendAnySheet(table, platform, projects) {
+    try { return parseSpend(table, platform, projects); }
+    catch (e) {
+      if (!table.wb || !table.sheets || table.sheets.length < 2) throw e;
+      for (var i = 1; i < table.sheets.length; i++) {
+        try {
+          var rows = table.xlsx.utils.sheet_to_json(table.wb.Sheets[table.sheets[i]], { header: 1, raw: true, defval: '' });
+          return parseSpend({ rows: rows }, platform, projects);
+        } catch (e2) { /* keep trying */ }
+      }
+      throw e;
+    }
+  }
+
+  /* ---------- CRM dump ---------- */
+  function parseCRM(table, settings, projects) {
+    var rows = table.rows;
+    var h = findHeader(rows, function (h) {
+      return (h.indexOf('lead number') >= 0 && h.indexOf('source') >= 0) ? { heads: h } : null;
+    });
+    if (!h) {
+      var heads = rows.slice(0, 25).map(function (r) { return r.map(norm).join('|'); }).join('|');
+      if (/amount spent|campaign type|cost/.test(heads)) throw new Error('This is an ads spend report, not the CRM dump.');
+      throw new Error('Could not find the "Lead Number" and "Source" columns. Is this the CRM lead export?');
+    }
+    var H = h.heads;
+    var col = function (n) { return H.indexOf(n); };
+    var C = {
+      id: col('lead number'), src: col('source'), st: col('lead status'), q: col('lead qualifying status'),
+      created: col('created at date'), camp: col('campaign_name'), enq: col('enquiry'), proj: col('project name'),
+      cust: col('customer'), dr: col('dead reason'), drc: col('dead reason comments'), vis: col('visited'),
+      strat: col('ad strategy')
+    };
+    if (C.created < 0) throw new Error('The CRM file has no "Created At Date" column.');
+    var seen = {}, agg = {}, n = 0, dropped = { otherProject: 0, noDate: 0, duplicate: 0 }, sources = {}, perProject = {};
+    var get = function (r, i) { return i >= 0 && r[i] != null ? String(r[i]).trim() : ''; };
+    for (var i = h.headerRow + 1; i < rows.length; i++) {
+      var r = rows[i];
+      if (!r || r.length < 3) continue;
+      var id = get(r, C.id);
+      if (!id) continue;
+      if (seen[id]) { dropped.duplicate++; continue; }
+      seen[id] = 1;
+      // Project: from the CRM project name / enquiry first, then from the campaign name.
+      var pid = matchProject(get(r, C.proj) + ' ' + get(r, C.enq), projects) || matchProject(get(r, C.camp), projects);
+      if (!pid) { dropped.otherProject++; continue; }
+      var d = parseDate(get(r, C.created));
+      if (!d) { dropped.noDate++; continue; }
+      var src = get(r, C.src) || '(blank)';
+      var status = get(r, C.st) || '(blank)';
+      var q = (get(r, C.q) || 'TBD').toUpperCase();
+      if (q !== 'Q' && q !== 'UQ') q = 'TBD';
+      var fb = /-\s*fb\s*$/i.test(get(r, C.enq)) ? 1 : 0;
+      var ck = campaignKey(get(r, C.camp));
+      if (!ck && get(r, C.strat)) {
+        var pp = (projects || []).filter(function (x) { return x.id === pid; })[0];
+        ck = campaignKey((pp ? pp.name + ' ' + pp.city + '-' : '') + get(r, C.strat));
+      }
+      var isTest = status.toLowerCase() === 'test lead' || /\btest\b/i.test(get(r, C.drc)) || /\btest\b/i.test(get(r, C.cust));
+      var isBroker = status.toLowerCase() === 'broker';
+      var flags = (isTest ? 1 : 0) | (isBroker ? 2 : 0);
+      var vis = get(r, C.vis).toLowerCase() === 'yes' ? 1 : 0;
+      var dr = get(r, C.dr);
+      var k = [d, src, fb, ck, status, q, dr, flags, vis, pid].join('\u0001');
+      agg[k] = (agg[k] || 0) + 1;
+      sources[src] = (sources[src] || 0) + 1;
+      perProject[pid] = (perProject[pid] || 0) + 1;
+      n++;
+    }
+    if (!n) throw new Error('No leads for any of the GCC projects were found in this file. Check the project keywords under Settings.');
+    var out = [], from = null, to = null;
+    Object.keys(agg).forEach(function (k) {
+      var p = k.split('\u0001');
+      out.push({ d: p[0], src: p[1], fb: +p[2], c: p[3], st: p[4], q: p[5], dr: p[6], f: +p[7], vis: +p[8], p: p[9], n: agg[k] });
+      if (!from || p[0] < from) from = p[0];
+      if (!to || p[0] > to) to = p[0];
+    });
+    out.sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; });
+    return { rows: out, from: from, to: to, total: n, dropped: dropped, sources: sources, perProject: perProject };
+  }
+
+  /* ---------- merging ---------- */
+  function mergeSpend(data, parsed, platform, fileName) {
+    var chs = platform === 'meta' ? ['meta'] : ['gsearch', 'gdg'];
+    var chOf = function (row) { var c = data.campaigns[row.c] || parsed.campaigns[row.c]; return c ? c.ch : null; };
+    data.spend = data.spend.filter(function (r) {
+      return !(r.d >= parsed.from && r.d <= parsed.to && chs.indexOf(chOf(r)) >= 0);
+    });
+    Object.keys(parsed.campaigns).forEach(function (k) {
+      var old = data.campaigns[k], nc = parsed.campaigns[k];
+      if (old && old.pFixed) { nc.p = old.p; nc.pFixed = true; } // keep a project set by hand
+      data.campaigns[k] = nc;
+    });
+    data.spend = data.spend.concat(parsed.rows);
+    data.spend.sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; });
+    data.sources[platform] = { file: fileName, rows: parsed.rows.length, from: parsed.from, to: parsed.to, total: parsed.total, at: new Date().toISOString(), costColumn: parsed.mapping.cost };
+  }
+  function mergeLeads(data, parsed, fileName) {
+    data.leads = data.leads.filter(function (r) { return r.d < parsed.from || r.d > parsed.to; }).concat(parsed.rows);
+    data.leads.sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; });
+    data.sources.crm = { file: fileName, rows: parsed.total, from: parsed.from, to: parsed.to, at: new Date().toISOString() };
+  }
+
+  /* ---------- metrics ---------- */
+  function leadChannel(row, settings) {
+    if (settings.fbEnquiryToMeta && row.fb) return 'meta';
+    var m = settings.mapping[String(row.src).toLowerCase()];
+    return m || 'other';
+  }
+  function emptyM() { return { spend: 0, leads: 0, ql: 0, uq: 0, tbd: 0, sv: 0, eoi: 0, bk: 0, other: 0, crmVis: 0 }; }
+  function derive(m) {
+    var hasSpend = m.spend > 0;
+    m.cpl = m.leads && hasSpend ? m.spend / m.leads : null;
+    m.cpql = m.ql && hasSpend ? m.spend / m.ql : null;
+    m.qlp = m.leads ? m.ql / m.leads : null;
+    m.cpsv = m.sv && hasSpend ? m.spend / m.sv : null;
+    m.cpb = m.bk && hasSpend ? m.spend / m.bk : null;
+    return m;
+  }
+
+  // Builds a filtered fact set. f = { from, to, ch: 'all'|channel id, p: 'all'|project id }
+  // Spend on campaigns that belong to no GCC project is left out of every number.
+  function facts(data, f) {
+    var s = data.settings;
+    var inR = function (d) { return (!f.from || d >= f.from) && (!f.to || d <= f.to); };
+    var chOk = function (ch) { return !f.ch || f.ch === 'all' || f.ch === ch; };
+    var known = {}; (data.projects || []).forEach(function (p) { known[p.id] = 1; });
+    var pOk = function (p) { return !!p && known[p] && (!f.p || f.p === 'all' || f.p === p); };
+    var spend = [], leads = [], manual = [];
+    data.spend.forEach(function (r) {
+      var c = data.campaigns[r.c]; var ch = c ? c.ch : 'gsearch'; var p = c ? c.p : '';
+      if (inR(r.d) && chOk(ch) && pOk(p)) spend.push({ d: r.d, c: r.c, ch: ch, p: p, v: r.v });
+    });
+    data.leads.forEach(function (r) {
+      if (!inR(r.d) || !pOk(r.p)) return;
+      if (s.excludeTest && (r.f & 1)) return;
+      if (s.excludeBroker && (r.f & 2)) return;
+      var ch = leadChannel(r, s);
+      if (ch === 'other' || !chOk(ch)) return;
+      leads.push({ d: r.d, ch: ch, c: r.c, p: r.p, st: r.st, q: r.q, dr: r.dr, src: r.src, vis: r.vis, n: r.n });
+    });
+    (data.manual || []).forEach(function (r) {
+      if (inR(r.d) && CH[r.ch] && r.ch !== 'other' && chOk(r.ch) && pOk(r.p)) manual.push(r);
+    });
+    return { spend: spend, leads: leads, manual: manual, paidOnly: false, ch: f.ch || 'all', p: f.p || 'all' };
+  }
+
+  // Groups facts by keyFn(row, kind) -> key. Returns { key: metrics }
+  function group(F, keyFn) {
+    var out = {};
+    var get = function (k) { return out[k] || (out[k] = emptyM()); };
+    var countLead = function (ch) { return !F.paidOnly || ch !== 'other' || F.ch === 'other'; };
+    F.spend.forEach(function (r) { var k = keyFn(r, 'spend'); if (k != null) get(k).spend += r.v; });
+    F.leads.forEach(function (r) {
+      var k = keyFn(r, 'lead'); if (k == null) return;
+      var m = get(k);
+      if (!countLead(r.ch)) { m.other += r.n; return; }
+      m.leads += r.n;
+      if (r.q === 'Q') m.ql += r.n; else if (r.q === 'UQ') m.uq += r.n; else m.tbd += r.n;
+      m.crmVis += r.vis ? r.n : 0;
+    });
+    F.manual.forEach(function (r) {
+      var k = keyFn(r, 'manual'); if (k == null) return;
+      var m = get(k);
+      m.sv += +r.sv || 0; m.eoi += +r.eoi || 0; m.bk += +r.bk || 0;
+    });
+    Object.keys(out).forEach(function (k) { derive(out[k]); });
+    return out;
+  }
+  function total(F) { return group(F, function () { return 'all'; }).all || derive(emptyM()); }
+
+  function periodKey(gran) {
+    if (gran === 'week') return function (r) { return weekStart(r.d); };
+    if (gran === 'month') return function (r) { return monthKey(r.d); };
+    return function (r) { return r.d; };
+  }
+  function periodsBetween(from, to, gran) {
+    var out = [], seen = {};
+    dateRange(from, to).forEach(function (d) {
+      var k = gran === 'week' ? weekStart(d) : gran === 'month' ? monthKey(d) : d;
+      if (!seen[k]) { seen[k] = 1; out.push(k); }
+    });
+    return out;
+  }
+  function periodBounds(key, gran) {
+    if (gran === 'week') return { from: key, to: addDays(key, 6) };
+    if (gran === 'month') {
+      var y = +key.slice(0, 4), m = +key.slice(5, 7);
+      var last = fromUTC(Date.UTC(y, m, 1) - 86400000);
+      return { from: key + '-01', to: last };
+    }
+    return { from: key, to: key };
+  }
+  function periodLabel(key, gran, long) {
+    if (gran === 'week') return fmtWeek(key);
+    if (gran === 'month') return fmtMonth(key);
+    return long ? fmtDay(key, true) + ' ' + key.slice(0, 4) : fmtDay(key, true);
+  }
+
+  function dataSpan(data) {
+    var from = null, to = null;
+    data.spend.concat(data.leads).forEach(function (r) { if (!from || r.d < from) from = r.d; if (!to || r.d > to) to = r.d; });
+    (data.manual || []).forEach(function (r) { if (!from || r.d < from) from = r.d; if (!to || r.d > to) to = r.d; });
+    return { from: from, to: to };
+  }
+
+  function planTotals(plan, ch) {
+    var t = { spend: 0, leads: 0, ql: 0, sv: 0, bk: 0 };
+    Object.keys(plan.rows || {}).forEach(function (k) {
+      if (ch && ch !== 'all' && ch !== k) return;
+      var r = plan.rows[k];
+      t.spend += +r.spend || 0; t.leads += +r.leads || 0; t.ql += +r.ql || 0; t.sv += +r.sv || 0; t.bk += +r.bk || 0;
+    });
+    t.cpl = t.leads ? t.spend / t.leads : null;
+    t.cpql = t.ql ? t.spend / t.ql : null;
+    t.qlp = t.leads ? t.ql / t.leads : null;
+    t.cpsv = t.sv ? t.spend / t.sv : null;
+    t.cpb = t.bk ? t.spend / t.bk : null;
+    return t;
+  }
+
+  // Plan totals for one project or, with pid 'all', the sum over every project.
+  function projectPlans(data, pid) {
+    return (data.projects || []).filter(function (p) { return pid === 'all' || !pid || p.id === pid; });
+  }
+  function planTotalsFor(data, pid, ch) {
+    var t = { spend: 0, leads: 0, ql: 0, sv: 0, bk: 0 };
+    projectPlans(data, pid).forEach(function (p) {
+      var x = planTotals(p.plan || emptyPlan(), ch);
+      t.spend += x.spend; t.leads += x.leads; t.ql += x.ql; t.sv += x.sv; t.bk += x.bk;
+    });
+    t.cpl = t.leads ? t.spend / t.leads : null;
+    t.cpql = t.ql ? t.spend / t.ql : null;
+    t.qlp = t.leads ? t.ql / t.leads : null;
+    t.cpsv = t.sv ? t.spend / t.sv : null;
+    t.cpb = t.bk ? t.spend / t.bk : null;
+    return t;
+  }
+
+  var api = {
+    CHANNELS: CHANNELS, CH: CH, defaultData: defaultData,
+    parseDate: parseDate, addDays: addDays, dayDiff: dayDiff, dateRange: dateRange, weekStart: weekStart, monthKey: monthKey,
+    fmtDay: fmtDay, fmtDayY: fmtDayY, fmtMonth: fmtMonth, fmtWeek: fmtWeek,
+    readTable: readTable, parseDelimited: parseDelimited, decodeBytes: decodeBytes,
+    parseSpend: parseSpendAnySheet, parseCRM: parseCRM, mergeSpend: mergeSpend, mergeLeads: mergeLeads,
+    campaignKey: campaignKey, leadChannel: leadChannel, facts: facts, group: group, total: total,
+    periodKey: periodKey, periodsBetween: periodsBetween, periodBounds: periodBounds, periodLabel: periodLabel,
+    dataSpan: dataSpan, planTotals: planTotals, planTotalsFor: planTotalsFor, projectPlans: projectPlans, emptyM: emptyM, derive: derive,
+    emptyPlan: emptyPlan, defaultProjects: defaultProjects, matchProject: matchProject, projectById: projectById
+  };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  else root.GCCCore = api;
+})(typeof window !== 'undefined' ? window : this);
