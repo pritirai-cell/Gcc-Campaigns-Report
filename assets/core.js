@@ -313,14 +313,17 @@
       throw new Error('Could not find the "Lead Number" and "Source" columns. Is this the CRM lead export?');
     }
     var H = h.heads;
-    var col = function (n) { return H.indexOf(n); };
+    // First header that exists wins; column names differ between CRM exports.
+    var col = function () { for (var a = 0; a < arguments.length; a++) { var x = H.indexOf(arguments[a]); if (x >= 0) return x; } return -1; };
     var C = {
-      id: col('lead number'), src: col('source'), st: col('lead status'), q: col('lead qualifying status'),
-      created: col('created at date'), camp: col('campaign_name'), enq: col('enquiry'), proj: col('project name'),
+      id: col('lead number'), src: col('source'), st: col('lead status'), sub: col('lead sub status'), q: col('lead qualifying status'),
+      created: col('created at date', 'created at', 'created date', 'created on'),
+      camp: col('campaign_name', 'campaign name'), adset: col('ads set name', 'ads_set_name'),
+      enq: col('enquiry'), proj: col('project name'),
       cust: col('customer'), dr: col('dead reason'), drc: col('dead reason comments'), vis: col('visited'),
       strat: col('ad strategy')
     };
-    if (C.created < 0) throw new Error('The CRM file has no "Created At Date" column.');
+    if (C.created < 0) throw new Error('The CRM file has no "Created At" or "Created At Date" column.');
     var seen = {}, agg = {}, n = 0, dropped = { otherProject: 0, noDate: 0, duplicate: 0 }, sources = {}, perProject = {};
     var get = function (r, i) { return i >= 0 && r[i] != null ? String(r[i]).trim() : ''; };
     for (var i = h.headerRow + 1; i < rows.length; i++) {
@@ -337,15 +340,16 @@
       if (!d) { dropped.noDate++; continue; }
       var src = get(r, C.src) || '(blank)';
       var status = get(r, C.st) || '(blank)';
-      var q = (get(r, C.q) || 'TBD').toUpperCase();
-      if (q !== 'Q' && q !== 'UQ') q = 'TBD';
+      var q = (get(r, C.q) || 'TBD').toUpperCase().replace(/[^A-Z]/g, '');
+      q = q === 'Q' || q === 'QUALIFIED' ? 'Q' : q === 'UQ' || q === 'UNQUALIFIED' || q === 'NOTQUALIFIED' ? 'UQ' : 'TBD';
       var fb = /-\s*fb\s*$/i.test(get(r, C.enq)) ? 1 : 0;
       var ck = campaignKey(get(r, C.camp));
+      if (!ck && get(r, C.adset)) ck = campaignKey(get(r, C.adset).replace(/[-_\s]+\d+$/, '')); // "Tiger-Downtown-Ajman-d-yb-128" -> campaign
       if (!ck && get(r, C.strat)) {
         var pp = (projects || []).filter(function (x) { return x.id === pid; })[0];
         ck = campaignKey((pp ? pp.name + ' ' + pp.city + '-' : '') + get(r, C.strat));
       }
-      var isTest = status.toLowerCase() === 'test lead' || /\btest\b/i.test(get(r, C.drc)) || /\btest\b/i.test(get(r, C.cust));
+      var isTest = status.toLowerCase() === 'test lead' || get(r, C.sub).toLowerCase() === 'test lead' || /\btest\b/i.test(get(r, C.drc)) || /\btest\b/i.test(get(r, C.cust));
       var isBroker = status.toLowerCase() === 'broker';
       var flags = (isTest ? 1 : 0) | (isBroker ? 2 : 0);
       var vis = get(r, C.vis).toLowerCase() === 'yes' ? 1 : 0;
