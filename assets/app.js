@@ -942,8 +942,199 @@
     toastTimer = setTimeout(function () { el.hidden = true; }, 4200);
   }
 
+  /* ---------------- downloads: Excel workbook and PDF ---------------- */
+  var scriptPromises = {};
+  function loadScript(src, globalName) {
+    if (window[globalName]) return Promise.resolve(window[globalName]);
+    if (scriptPromises[src]) return scriptPromises[src];
+    scriptPromises[src] = new Promise(function (res, rej) {
+      var s = document.createElement('script');
+      s.src = src;
+      s.onload = function () { res(window[globalName]); };
+      s.onerror = function () { delete scriptPromises[src]; rej(new Error('Could not load ' + src.split('/').pop() + '. Check the connection and try again.')); };
+      document.head.appendChild(s);
+    });
+    return scriptPromises[src];
+  }
+  function dlContext() {
+    var r = range();
+    var chLabel = S.filter.ch === 'all' ? 'All channels' : CH[S.filter.ch].label;
+    var p = S.proj === 'all' ? null : C.projectById(S.data, S.proj);
+    var projLabel = p ? p.name + ', ' + p.city : 'All GCC projects';
+    var slug = (p ? p.name + '-' + p.city : 'All-GCC-projects').replace(/[^A-Za-z0-9]+/g, '-').replace(/^-|-$/g, '');
+    var rangeLabel = r.from ? (r.from === r.to ? C.fmtDayY(r.from) : C.fmtDay(r.from) + ' to ' + C.fmtDayY(r.to)) : 'No data';
+    return { r: r, chLabel: chLabel, projLabel: projLabel, rangeLabel: rangeLabel, base: 'GCC-' + slug + '-' + (r.from || '') + (r.to && r.to !== r.from ? '-to-' + r.to : '') };
+  }
+  function hasAnyData() { return S.data && (S.data.spend.length || S.data.leads.length || (S.data.manual || []).length); }
+
+  function downloadExcel() {
+    if (!hasAnyData()) { toast('There is no data to download yet.'); return; }
+    toast('Preparing the Excel file…');
+    loadXLSX().then(function (X) {
+      var ctx = dlContext(), r = ctx.r;
+      var F = C.facts(S.data, { from: r.from, to: r.to, ch: S.filter.ch, p: S.proj });
+      var T = C.total(F), rate = +S.data.settings.aedRate || 0;
+      var A = function (v) { return v == null || !isFinite(v) || !rate ? null : Math.round(v / rate); };
+      var R = function (v) { return v == null || !isFinite(v) ? null : Math.round(v); };
+      var P = function (v) { return v == null || !isFinite(v) ? null : v; };
+      var MH = ['Spend (INR)', 'Spend (AED)', 'Leads', 'QL', 'QL %', 'CPL (INR)', 'CPL (AED)', 'CPQL (INR)', 'CPQL (AED)', 'Site visits', 'CPSV (INR)', 'CPSV (AED)', 'EOI', 'Bookings'];
+      var mrow = function (m) { return [R(m.spend), A(m.spend), m.leads, m.ql, P(m.qlp), R(m.cpl), A(m.cpl), R(m.cpql), A(m.cpql), m.sv, R(m.cpsv), A(m.cpsv), m.eoi, m.bk]; };
+      var wb = X.utils.book_new();
+      // Adds a sheet; columns whose header says INR/AED get money format, "%" columns get percent format.
+      var addSheet = function (name, head, rows, firstColWidth) {
+        var ws = X.utils.aoa_to_sheet([head].concat(rows));
+        var range = X.utils.decode_range(ws['!ref']);
+        head.forEach(function (h, ci) {
+          var fmt = /%/.test(h) ? '0.0%' : /INR|AED|Spend|Total/.test(h) ? '#,##0' : null;
+          if (!fmt) return;
+          for (var ri = 1; ri <= range.e.r; ri++) { var c = ws[X.utils.encode_cell({ r: ri, c: ci })]; if (c && c.t === 'n') c.z = fmt; }
+        });
+        ws['!cols'] = head.map(function (h, ci) { return { wch: ci === 0 ? (firstColWidth || 22) : Math.max(10, Math.min(16, h.length + 2)) }; });
+        X.utils.book_append_sheet(wb, ws, name.slice(0, 31));
+      };
+
+      // Summary
+      var sum = [
+        ['GCC Projects · performance report'], [],
+        ['Project', ctx.projLabel], ['Dates', ctx.rangeLabel], ['Channel', ctx.chLabel],
+        ['AED rate', rate ? '1 AED = ₹' + rate : 'not set'], ['Data as of', S.data.updatedAt ? new Date(S.data.updatedAt).toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' }) : ''],
+        ['Downloaded', new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })], [],
+        ['Metric', 'INR', 'AED'],
+        ['Spend', R(T.spend), A(T.spend)], ['Leads', T.leads, null], ['Qualified leads', T.ql, null], ['QL %', P(T.qlp), null],
+        ['CPL', R(T.cpl), A(T.cpl)], ['CPQL', R(T.cpql), A(T.cpql)], ['Site visits', T.sv, null], ['CPSV', R(T.cpsv), A(T.cpsv)],
+        ['EOI', T.eoi, null], ['Bookings', T.bk, null], ['Cost per booking', R(T.cpb), A(T.cpb)]
+      ];
+      var ws0 = X.utils.aoa_to_sheet(sum);
+      ['B', 'C'].forEach(function (col) { for (var i = 11; i <= 21; i++) { var c = ws0[col + i]; if (c && c.t === 'n') c.z = i === 14 ? '0.0%' : '#,##0'; } });
+      ws0['!cols'] = [{ wch: 20 }, { wch: 34 }, { wch: 14 }];
+      X.utils.book_append_sheet(wb, ws0, 'Summary');
+
+      // By project (combined view only)
+      if (S.proj === 'all') {
+        var byP = C.group(F, function (x) { return x.p; });
+        var pr = S.data.projects.map(function (p) { return [p.name, p.city].concat(mrow(byP[p.id] || C.derive(C.emptyM()))); });
+        pr.push(['All GCC projects', ''].concat(mrow(T)));
+        addSheet('By project', ['Project', 'City'].concat(MH), pr, 30);
+      }
+      // By channel
+      var chr = channelRows(F).map(function (x) { return [x.label].concat(mrow(x.m)); });
+      chr.push(['Total'].concat(mrow(T)));
+      addSheet('By channel', ['Channel'].concat(MH), chr);
+      // Daily / weekly / monthly
+      var periodSheet = function (name, keyFn, labelFn) {
+        var g = C.group(F, function (x) { return keyFn(x.d); });
+        var keys = Object.keys(g).sort();
+        var rows = keys.map(function (k) { return [labelFn(k)].concat(mrow(g[k])); });
+        rows.push(['Total'].concat(mrow(T)));
+        addSheet(name, [name === 'Daily' ? 'Date' : name === 'Weekly' ? 'Week' : 'Month'].concat(MH), rows);
+      };
+      periodSheet('Daily', function (d) { return d; }, function (k) { return k; });
+      periodSheet('Weekly', C.weekStart, function (k) { return C.periodLabel(k, 'week', true); });
+      periodSheet('Monthly', C.monthKey, function (k) { return C.periodLabel(k, 'month', true); });
+
+      // Campaigns
+      var cg = C.group(F, function (x, kind) { return kind === 'manual' ? null : (x.c || '(untagged)') + '|' + x.ch + '|' + x.p; });
+      var cl = Object.keys(cg).map(function (k) { var p = k.split('|'); return { key: p[0], ch: p[1], p: p[2], m: cg[k] }; });
+      cl.sort(function (a, b) { return (projOrder(a.p) - projOrder(b.p)) || (CH_ORDER[a.ch] - CH_ORDER[b.ch]) || (b.m.spend - a.m.spend); });
+      var crow = cl.map(function (x) {
+        var c = S.data.campaigns[x.key], m = x.m;
+        var name = x.key === '(untagged)' ? (x.ch === 'meta' ? 'Meta leads (no campaign tag in CRM)' : 'Leads with no campaign tag') : (c ? c.name : x.key);
+        return [name, projName(x.p), CH[x.ch] ? CH[x.ch].label : x.ch, c ? c.type : '', R(m.spend), A(m.spend), T.spend && m.spend ? m.spend / T.spend : null, m.leads, m.ql, P(m.qlp),
+          m.leads && m.spend ? R(m.cpl) : null, m.leads && m.spend ? A(m.cpl) : null, m.ql && m.spend ? R(m.cpql) : null, m.ql && m.spend ? A(m.cpql) : null];
+      });
+      crow.push(['Total', '', '', '', R(T.spend), A(T.spend), 1, T.leads, T.ql, P(T.qlp), R(T.cpl), A(T.cpl), R(T.cpql), A(T.cpql)]);
+      addSheet('Campaigns', ['Campaign', 'Project', 'Channel', 'Type', 'Spend (INR)', 'Spend (AED)', 'Share of spend %', 'Leads', 'QL', 'QL %', 'CPL (INR)', 'CPL (AED)', 'CPQL (INR)', 'CPQL (AED)'], crow, 44);
+
+      // Date-wise spend by campaign, INR and AED
+      var days = r.from ? C.dateRange(r.from, r.to) : [];
+      var bySp = {}, dayTot = {};
+      F.spend.forEach(function (sp) { var k = sp.c + '|' + sp.d; bySp[k] = (bySp[k] || 0) + sp.v; dayTot[sp.d] = (dayTot[sp.d] || 0) + sp.v; });
+      var spc = cl.filter(function (x) { return x.m.spend && x.key !== '(untagged)'; });
+      ['INR', 'AED'].forEach(function (cur) {
+        var conv = cur === 'INR' ? R : A, all = 0;
+        var rows = spc.map(function (x) {
+          var c = S.data.campaigns[x.key], sum = 0;
+          var cells = days.map(function (d) { var v = bySp[x.key + '|' + d] || 0; sum += v; return v ? conv(v) : null; });
+          all += sum;
+          return [c ? c.name : x.key, projName(x.p), CH[x.ch] ? CH[x.ch].label : x.ch].concat(cells, [conv(sum)]);
+        });
+        rows.push(['Total per day', '', ''].concat(days.map(function (d) { return dayTot[d] ? conv(dayTot[d]) : null; }), [conv(all)]));
+        addSheet('Spend by date (' + cur + ')', ['Campaign', 'Project', 'Channel'].concat(days.map(function (d) { return d + ' ' + cur; }), ['Total ' + cur]), rows, 44);
+      });
+
+      // Lead status
+      var st = {};
+      F.leads.forEach(function (l) { var k = l.st || '(blank)'; st[k] = st[k] || { gsearch: 0, gdg: 0, meta: 0, all: 0 }; st[k][l.ch] += l.n; st[k].all += l.n; });
+      var srows = Object.keys(st).sort(function (a, b) { return st[b].all - st[a].all; }).map(function (k) { return [k, st[k].gsearch, st[k].gdg, st[k].meta, st[k].all, T.leads ? st[k].all / T.leads : null]; });
+      addSheet('Lead status', ['Status', 'Google Search', 'Google Demand Gen', 'Meta', 'Total leads', 'Share %'], srows, 28);
+
+      X.writeFile(wb, ctx.base + '.xlsx', { compression: true });
+      toast('Excel downloaded.');
+    }).catch(function (err) { toast(err.message || 'The Excel download failed.'); });
+  }
+
+  function downloadPDF() {
+    if (!hasAnyData()) { toast('There is no data to download yet.'); return; }
+    toast('Preparing the PDF…');
+    Promise.all([loadScript('assets/vendor/html2canvas.min.js', 'html2canvas'), loadScript('assets/vendor/jspdf.umd.min.js', 'jspdf')]).then(function (libs) {
+      var h2c = libs[0], jsPDF = libs[1].jsPDF;
+      var ctx = dlContext();
+      var tabLabel = (TABS.filter(function (t) { return t.id === S.tab; })[0] || { label: '' }).label;
+      document.body.classList.add('pdf-mode');
+      var blocks = Array.prototype.filter.call($('#view').children, function (el) { return !el.classList.contains('filters') && el.offsetHeight > 0; });
+      var pdf = new jsPDF({ orientation: 'landscape', unit: 'mm', format: 'a4' });
+      var PW = 297, PH = 210, M = 10, W = PW - 2 * M, top = 24, y = top, page = 1;
+      var header = function () {
+        pdf.setFont('helvetica', 'bold'); pdf.setFontSize(14); pdf.setTextColor(22, 20, 15);
+        pdf.text('GCC Projects · ' + tabLabel, M, 13);
+        pdf.setFont('helvetica', 'normal'); pdf.setFontSize(9); pdf.setTextColor(110, 106, 98);
+        pdf.text(ctx.projLabel + '  ·  ' + ctx.rangeLabel + '  ·  ' + ctx.chLabel + '  ·  AED at Rs ' + (S.data.settings.aedRate || '-'), M, 18.5);
+        pdf.text('PropertyPistol  ·  page ' + page, PW - M, 13, { align: 'right' });
+        pdf.setDrawColor(230, 226, 218); pdf.line(M, 21, PW - M, 21);
+      };
+      header();
+      var chain = Promise.resolve();
+      blocks.forEach(function (el) {
+        chain = chain.then(function () {
+          var w = Math.max(el.scrollWidth, el.offsetWidth);
+          return h2c(el, { scale: 2, backgroundColor: '#f6f5f2', useCORS: true, logging: false, width: w, windowWidth: Math.max(document.documentElement.clientWidth, w + 80) });
+        }).then(function (cv) {
+          var mmPerPx = W / cv.width, hmm = cv.height * mmPerPx;
+          var avail = PH - M - y;
+          if (hmm > avail && y > top && hmm <= PH - M - top) { pdf.addPage(); page++; header(); y = top; avail = PH - M - y; }
+          if (hmm <= avail) {
+            pdf.addImage(cv.toDataURL('image/jpeg', 0.92), 'JPEG', M, y, W, hmm); y += hmm + 4; return;
+          }
+          // Taller than a page: slice it across pages.
+          var sliceTop = 0;
+          while (sliceTop < cv.height) {
+            if (PH - M - y < 20) { pdf.addPage(); page++; header(); y = top; }
+            var pxAvail = Math.floor((PH - M - y) / mmPerPx), hpx = Math.min(pxAvail, cv.height - sliceTop);
+            var part = document.createElement('canvas'); part.width = cv.width; part.height = hpx;
+            part.getContext('2d').drawImage(cv, 0, sliceTop, cv.width, hpx, 0, 0, cv.width, hpx);
+            pdf.addImage(part.toDataURL('image/jpeg', 0.92), 'JPEG', M, y, W, hpx * mmPerPx);
+            y += hpx * mmPerPx + 4; sliceTop += hpx;
+          }
+        });
+      });
+      return chain.then(function () {
+        document.body.classList.remove('pdf-mode');
+        pdf.save(ctx.base + '-' + tabLabel.replace(/[^A-Za-z0-9]+/g, '-') + '.pdf');
+        toast('PDF downloaded.');
+      });
+    }).catch(function (err) { document.body.classList.remove('pdf-mode'); toast(err.message || 'The PDF download failed.'); });
+  }
+
   function bind() {
     $('#loginForm').addEventListener('submit', onLogin);
+    $('#dlBtn').addEventListener('click', function (e) { e.stopPropagation(); var m = $('#dlMenu'); m.hidden = !m.hidden; $('#dlBtn').setAttribute('aria-expanded', String(!m.hidden)); });
+    document.addEventListener('click', function (e) {
+      var dl = e.target.closest('[data-dl]'), menu = $('#dlMenu');
+      if (menu && !menu.hidden && !e.target.closest('#dlMenu')) { menu.hidden = true; $('#dlBtn').setAttribute('aria-expanded', 'false'); }
+      if (!dl) return;
+      menu.hidden = true;
+      if (dl.getAttribute('data-dl') === 'xlsx') downloadExcel(); else downloadPDF();
+    });
     $('#logout').addEventListener('click', logout);
     document.addEventListener('click', function (e) {
       var tb = e.target.closest('[data-tab]');

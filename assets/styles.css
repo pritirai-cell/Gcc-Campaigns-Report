@@ -266,3 +266,20 @@ input[type="checkbox"] { height: auto; width: 16px; height: 16px; accent-color: 
 .entry.entry-p { grid-template-columns: 150px minmax(180px, 1.2fr) 180px 100px 80px 90px minmax(0, 1fr) auto; }
 @media (max-width: 1180px) { .entry.entry-p { grid-template-columns: repeat(3, minmax(0, 1fr)); } }
 @media (max-width: 620px) { .entry.entry-p { grid-template-columns: minmax(0, 1fr); } }
+
+/* Download menu */
+.dl-wrap { position: relative; }
+.dl-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 50; width: 290px; background: var(--surface); border: 1px solid var(--rule); border-radius: 8px; box-shadow: 0 10px 30px rgba(22, 20, 15, .12); padding: 6px; }
+.dl-menu[hidden] { display: none; }
+.dl-menu button { display: block; width: 100%; text-align: left; background: none; border: 0; border-radius: 6px; padding: 9px 10px; cursor: pointer; font: inherit; color: var(--ink); }
+.dl-menu button:hover, .dl-menu button:focus-visible { background: var(--hover); outline: none; }
+.dl-menu strong { display: block; font-size: 13.5px; font-weight: 600; }
+.dl-menu span { display: block; font-size: 12px; color: var(--ink-3); margin-top: 1px; }
+.dl-menu p { margin: 4px 10px 6px; font-size: 11.5px; color: var(--ink-3); border-top: 1px solid var(--rule-soft); padding-top: 7px; }
+
+/* While the PDF is being made: show whole tables, hide controls */
+.pdf-mode .tw { overflow: visible !important; }
+.pdf-mode .panel { width: max-content; min-width: 100%; }
+.pdf-mode .grid-2 > .panel { width: auto; }
+.pdf-mode #view [data-act], .pdf-mode #view .seg-sm, .pdf-mode #view input[type="file"] { display: none !important; }
+.pdf-mode .t-grid th.sticky, .pdf-mode .t-grid td.sticky { position: static; }

@@ -46,6 +46,14 @@
       <div class="top-meta">
         <span id="updated" class="small muted"></span>
         <span id="roleTag" class="tag"></span>
+        <div class="dl-wrap">
+          <button id="dlBtn" class="btn btn-sm btn-ink" aria-haspopup="true" aria-expanded="false">Download</button>
+          <div id="dlMenu" class="dl-menu" hidden>
+            <button data-dl="pdf"><strong>PDF</strong><span>This tab, as it looks now</span></button>
+            <button data-dl="xlsx"><strong>Excel</strong><span>All tables and date-wise campaign spend, INR and AED</span></button>
+            <p>Uses the project, dates and channel you have picked.</p>
+          </div>
+        </div>
         <button id="logout" class="btn btn-sm">Sign out</button>
       </div>
     </div>
