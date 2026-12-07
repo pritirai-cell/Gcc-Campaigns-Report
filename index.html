@@ -46,6 +46,7 @@
       <div class="top-meta">
         <span id="updated" class="small muted"></span>
         <span id="roleTag" class="tag"></span>
+        <button id="alertBtn" class="btn btn-sm alert-btn" hidden aria-haspopup="dialog"><span class="alert-ico" aria-hidden="true">!</span><span id="alertCount">0</span> need attention</button>
         <div class="dl-wrap">
           <button id="dlBtn" class="btn btn-sm btn-ink" aria-haspopup="true" aria-expanded="false">Download</button>
           <div id="dlMenu" class="dl-menu" hidden>
@@ -64,6 +65,16 @@
   <footer class="wrap foot small muted">Leads, QL and status come from the PropertyPistol CRM. Spend comes from the Google Ads and Meta Ads reports, in INR; AED is converted at the rate set under Settings. Site visits, EOI and bookings are entered by the PropertyPistol team.</footer>
 </div>
 
+<div id="alertModal" class="modal" hidden>
+  <div class="modal-card" role="dialog" aria-modal="true" aria-labelledby="alertTitle">
+    <header class="modal-h">
+      <div><h2 id="alertTitle">Campaigns that need attention</h2><p id="alertSub" class="small muted"></p></div>
+      <button class="btn btn-sm btn-quiet" data-alert="close" aria-label="Close">✕</button>
+    </header>
+    <div id="alertList" class="modal-b"></div>
+    <footer class="modal-f"><span class="small muted">Checked on the last 7 days of data each time the dashboard opens and after every upload.</span><button class="btn btn-ink" data-alert="close">Got it</button></footer>
+  </div>
+</div>
 <div id="toast" class="toast" hidden role="status"></div>
 
 <script src="assets/vendor/chart.umd.min.js"></script>

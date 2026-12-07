@@ -244,7 +244,7 @@
     if (/lead number/.test(allHeads)) throw new Error('This is the CRM lead dump. Drop it in the CRM box.');
     var h = findHeader(rows, function (h) {
       var d = idx(h, DATE_COLS), c = idx(h, COST_COLS);
-      return (d >= 0 && c >= 0) ? { date: d, cost: c, camp: idx(h, CAMP_COLS), type: idx(h, ['campaign type']), heads: h } : null;
+      return (d >= 0 && c >= 0) ? { date: d, cost: c, camp: idx(h, CAMP_COLS), type: idx(h, ['campaign type']), status: idx(h, ['campaign status', 'campaign state', 'status', 'campaign delivery', 'delivery']), heads: h } : null;
     });
     if (!h) throw new Error('Could not find a Day column and a Cost / Amount spent column in this file.');
     var isMetaShape = h.heads[h.cost].indexOf('amount spent') === 0 && h.type < 0;
@@ -267,6 +267,9 @@
       if (!campaigns[key]) campaigns[key] = { name: name, ch: ch, type: platform === 'meta' ? 'Meta Ads' : String(h.type >= 0 ? r[h.type] : ''), p: matchProject(name, projects) };
       var ak = d + '|' + key;
       agg[ak] = (agg[ak] || 0) + v;
+      // Optional status column (Google "Campaign status", Meta "Delivery"): keep the latest day's value.
+      var stv = h.status >= 0 ? String(r[h.status] == null ? '' : r[h.status]).trim() : '';
+      if (stv && (!campaigns[key].stAt || d >= campaigns[key].stAt)) { campaigns[key].st = stv; campaigns[key].stAt = d; }
     }
     var out = [], from = null, to = null, total = 0;
     Object.keys(agg).forEach(function (k) {
@@ -530,6 +533,95 @@
     return t;
   }
 
+  /* ---------- campaign status and alerts ---------- */
+  // Explicit status text from the ad report -> true (on) / false (off) / null (unknown).
+  function statusWord(st) {
+    var t = String(st || '').toLowerCase();
+    if (!t) return null;
+    if (/paused|removed|inactive|not delivering|off|ended|completed|deleted|archived|rejected|disapproved|suspended/.test(t)) return false;
+    if (/enabled|active|eligible|delivering|learning|on\b|limited|running/.test(t)) return true;
+    return null;
+  }
+  function reportTo(data, ch) { var s = data.sources && data.sources[ch === 'meta' ? 'meta' : 'google']; return s && s.to || null; }
+  // For every campaign: on/off, how we know, last day with spend.
+  function campaignStatus(data) {
+    var last = {}, out = {};
+    data.spend.forEach(function (r) { if (r.v > 0 && (!last[r.c] || r.d > last[r.c])) last[r.c] = r.d; });
+    Object.keys(data.campaigns).forEach(function (k) {
+      var c = data.campaigns[k], to = reportTo(data, c.ch) || last[k] || null;
+      var ex = statusWord(c.st), on, how;
+      if (ex !== null && (!c.stAt || !to || c.stAt >= to)) { on = ex; how = 'report'; }
+      else { on = !!(last[k] && to && last[k] >= to); how = 'spend'; }
+      out[k] = { on: on, how: how, st: c.st || '', last: last[k] || null, to: to,
+        idle: last[k] && to ? dayDiff(last[k], to) : null };
+    });
+    return out;
+  }
+  function defaultAlertRules() { return { noLeadSpend: 5000, cplTimes: 2, noQlLeads: 8, spikeTimes: 2, spikeMin: 2000, staleDays: 2 }; }
+  // Campaigns that need a look. Each alert: { level: 'high'|'medium'|'info', p, c, title, detail }.
+  function campaignAlerts(data, onlyProject) {
+    var R = Object.assign(defaultAlertRules(), (data.settings && data.settings.alerts) || {});
+    var st = campaignStatus(data), out = [];
+    var add = function (level, p, c, title, detail, kind) {
+      if (onlyProject && onlyProject !== 'all' && p !== onlyProject) return;
+      out.push({ level: level, p: p, c: c, title: title, detail: detail, kind: kind });
+    };
+    var gTo = reportTo(data, 'gsearch'), mTo = reportTo(data, 'meta');
+    var anchor = gTo || mTo;
+    if (!anchor) return out;
+    var from7 = addDays(anchor, -6);
+    var F = facts(data, { from: from7, to: anchor, ch: 'all', p: 'all' });
+    var byC = group(F, function (x, kind) { return kind === 'manual' ? null : (x.c || '') + '|' + x.ch; });
+    var byPch = group(F, function (x, kind) { return kind === 'manual' ? null : x.p + '|' + x.ch; });
+    var daySpend = {};
+    data.spend.forEach(function (r) { daySpend[r.c + '|' + r.d] = (daySpend[r.c + '|' + r.d] || 0) + r.v; });
+    var inr0 = function (v) { return '₹' + Math.round(v).toLocaleString('en-IN'); };
+
+    Object.keys(data.campaigns).forEach(function (k) {
+      var c = data.campaigns[k], s = st[k];
+      if (!c.p) return; // not a GCC campaign
+      var m = byC[k + '|' + c.ch] || derive(emptyM());
+      var to = s.to;
+      // 1. stopped: spent in the 3 days before the report's last day, nothing on that day
+      if (!s.on && s.last && to && s.idle >= 1 && s.idle <= 3) {
+        add('high', c.p, k, 'Stopped spending', 'Last spend on ' + fmtDay(s.last) + '; nothing on ' + fmtDay(to) + (s.how === 'report' ? ' (report status: ' + s.st + ')' : '') + '.', 'stopped');
+      } else if (!s.on && s.how === 'report' && s.last && s.idle === 0) {
+        add('medium', c.p, k, 'Marked ' + s.st + ' but still spent today', 'Check whether it was switched off on purpose.', 'paused');
+      }
+      if (c.ch === 'meta') return; // Meta leads carry no campaign tag, so lead rules can't apply per campaign
+      // 2. spending, no leads (7 days)
+      if (m.spend >= R.noLeadSpend && !m.leads) add('high', c.p, k, 'Spend but no leads', inr0(m.spend) + ' spent in the last 7 days with no CRM leads.', 'noleads');
+      // 3. CPL well above the project's average for that channel
+      var pm = byPch[c.p + '|' + c.ch];
+      if (m.leads && m.spend >= 3000 && pm && pm.cpl && m.cpl > pm.cpl * R.cplTimes && pm.leads > m.leads)
+        add('medium', c.p, k, 'High CPL', 'CPL ' + inr0(m.cpl) + ' over 7 days, against ' + inr0(pm.cpl) + ' for this project on ' + CH[c.ch].short + '.', 'cpl');
+      // 4. leads but no qualified lead
+      if (m.leads >= R.noQlLeads && !m.ql) add('medium', c.p, k, 'No qualified leads', m.leads + ' leads in 7 days, none qualified.', 'noql');
+      // 5. spend spike on the last full day
+      if (to && s.on) {
+        // compare the last full day with the days before it on which the campaign spent
+        var y = addDays(to, -1), sy = daySpend[k + '|' + y] || 0, prev = 0, n = 0;
+        for (var i = 2; i <= 7; i++) { var dv = daySpend[k + '|' + addDays(to, -i)] || 0; if (dv > 0) { prev += dv; n++; } }
+        var avg = n >= 3 ? prev / n : 0;
+        if (sy >= R.spikeMin && avg > 0 && sy > avg * R.spikeTimes)
+          add('medium', c.p, k, 'Spend jump', inr0(sy) + ' on ' + fmtDay(y) + ', about ' + (sy / avg).toFixed(1) + '× its daily average of ' + inr0(avg) + '.', 'spike');
+      }
+    });
+    // 6. leads tagged to a campaign the spend report doesn't have
+    Object.keys(byC).forEach(function (key) {
+      var kc = key.split('|'), ck = kc[0], ch = kc[1];
+      if (!ck || data.campaigns[ck] || ch === 'meta') return;
+      var m = byC[key], pid = '';
+      F.leads.some(function (l) { if (l.c === ck) { pid = l.p; return true; } return false; });
+      if (m.leads) add('info', pid, ck, 'Leads from a campaign missing in the spend report', m.leads + (m.leads === 1 ? ' lead' : ' leads') + ' in 7 days ' + (m.leads === 1 ? 'is' : 'are') + ' tagged "' + ck + '", which is not in the Google report. Check the campaign name.', 'orphan');
+    });
+    // 7. stale reports
+    if (gTo && mTo && dayDiff(mTo, gTo) >= R.staleDays) add('info', '', '', 'Meta report is behind', 'Meta spend runs to ' + fmtDay(mTo) + ', Google to ' + fmtDay(gTo) + '. Upload the latest Meta report.', 'stale');
+    var rank = { high: 0, medium: 1, info: 2 };
+    out.sort(function (a, b) { return rank[a.level] - rank[b.level] || (a.p < b.p ? -1 : a.p > b.p ? 1 : 0); });
+    return out;
+  }
+
   var api = {
     CHANNELS: CHANNELS, CH: CH, defaultData: defaultData,
     parseDate: parseDate, addDays: addDays, dayDiff: dayDiff, dateRange: dateRange, weekStart: weekStart, monthKey: monthKey,
@@ -539,7 +631,7 @@
     campaignKey: campaignKey, leadChannel: leadChannel, facts: facts, group: group, total: total,
     periodKey: periodKey, periodsBetween: periodsBetween, periodBounds: periodBounds, periodLabel: periodLabel,
     dataSpan: dataSpan, planTotals: planTotals, planTotalsFor: planTotalsFor, projectPlans: projectPlans, emptyM: emptyM, derive: derive,
-    emptyPlan: emptyPlan, defaultProjects: defaultProjects, matchProject: matchProject, projectById: projectById
+    emptyPlan: emptyPlan, campaignStatus: campaignStatus, campaignAlerts: campaignAlerts, defaultAlertRules: defaultAlertRules, defaultProjects: defaultProjects, matchProject: matchProject, projectById: projectById
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GCCCore = api;

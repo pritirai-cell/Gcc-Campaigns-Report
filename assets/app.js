@@ -171,6 +171,7 @@
         if (role !== 'admin' && ['uploads', 'visits', 'targets'].indexOf(S.tab) >= 0) S.tab = 'overall';
         renderShell();
         render();
+        showAlerts(false);
       });
   }
 
@@ -605,23 +606,32 @@
     list.sort(function (a, b) { return (projOrder(a.p) - projOrder(b.p)) || (CH_ORDER[a.ch] - CH_ORDER[b.ch]) || (b.m.spend - a.m.spend) || (b.m.leads - a.m.leads); });
     var tot = C.total(F);
 
+    // status strip
+    S._st = C.campaignStatus(S.data);
+    var stOn = 0, stOff = 0;
+    Object.keys(S.data.campaigns).forEach(function (k) { var c = S.data.campaigns[k]; if (!c.p || (S.proj !== 'all' && c.p !== S.proj) || (S.filter.ch !== 'all' && c.ch !== S.filter.ch)) return; if (S._st[k].on) stOn++; else stOff++; });
+    var nAl = currentAlerts().length;
+    h += '<section class="status-strip"><span><span class="pill on">On</span> <strong>' + stOn + '</strong> campaigns running</span><span><span class="pill off">Off</span> <strong>' + stOff + '</strong> not running</span>' +
+      (nAl ? '<button class="btn btn-sm alert-btn" data-alert="open"><span class="alert-ico" aria-hidden="true">!</span>' + nAl + ' need attention</button>' : '<span class="muted">Nothing needs attention right now.</span>') +
+      '<span class="small muted push">On = spent on the last day of its ad report' + (Object.keys(S.data.campaigns).some(function (k) { return S.data.campaigns[k].st; }) ? ', or marked Enabled / Active in it' : '') + '.</span></section>';
+
     // 1. campaign performance
     h += '<section class="panel"><header class="ph"><h2>Campaign performance</h2><span class="ph-note">Google campaigns are matched to CRM leads by campaign name. Meta leads arrive without a campaign tag, so Meta campaigns show spend only and Meta leads sit on one line per project.</span></header>' +
-      '<div class="tw"><table class="t"><thead><tr><th>Campaign</th>' + (all ? '<th>Project</th>' : '') + '<th>Channel</th><th>Type</th><th class="n">Spend</th><th class="n">Share of spend</th><th class="n">Leads</th><th class="n">QL</th><th class="n">QL %</th><th class="n">CPL</th><th class="n">CPQL</th></tr></thead><tbody>';
+      '<div class="tw"><table class="t"><thead><tr><th>Campaign</th><th>Status</th>' + (all ? '<th>Project</th>' : '') + '<th>Channel</th><th>Type</th><th class="n">Spend</th><th class="n">Share of spend</th><th class="n">Leads</th><th class="n">QL</th><th class="n">QL %</th><th class="n">CPL</th><th class="n">CPQL</th></tr></thead><tbody>';
     list.forEach(function (x) {
       var untag = x.key === '(untagged)';
       var lab = untag ? { short: x.ch === 'meta' ? 'Meta leads (no campaign tag in CRM)' : 'Leads with no campaign tag', full: '' } : campLabel(x.key);
       var c = S.data.campaigns[x.key];
       var noSpend = !x.m.spend;
       var na = x.ch === 'meta' && !untag && !x.m.leads;
-      h += '<tr><td title="' + esc(lab.full) + '">' + (untag ? '<span class="muted">' + esc(lab.short) + '</span>' : '<span class="mono">' + esc(lab.short) + '</span>') + (noSpend && !untag ? ' <span class="tag">not in spend report</span>' : '') + '</td>' +
+      h += '<tr><td title="' + esc(lab.full) + '">' + (untag ? '<span class="muted">' + esc(lab.short) + '</span>' : '<span class="mono">' + esc(lab.short) + '</span>') + (noSpend && !untag && !c ? ' <span class="tag">not in spend report</span>' : '') + (alertMark(x.key)) + '</td><td>' + statusPill(x.key) + '</td>' +
         (all ? '<td>' + esc(projName(x.p)) + '</td>' : '') +
         '<td>' + chDot(x.ch) + esc(CH[x.ch].short) + '</td><td class="muted">' + esc(c ? c.type : '') + '</td>' +
         '<td class="n">' + (noSpend ? '–' : both(x.m.spend)) + '</td><td class="n muted">' + (noSpend || !tot.spend ? '–' : pct(x.m.spend / tot.spend)) + '</td>' +
         '<td class="n strong">' + (na ? '<span class="muted">n/a</span>' : num(x.m.leads)) + '</td><td class="n">' + (na ? '<span class="muted">n/a</span>' : num(x.m.ql)) + '</td><td class="n">' + pct(x.m.qlp) + '</td>' +
         '<td class="n">' + (x.m.leads && x.m.spend ? both(x.m.cpl) : '–') + '</td><td class="n">' + (x.m.ql && x.m.spend ? both(x.m.cpql) : '–') + '</td></tr>';
     });
-    h += '</tbody><tfoot><tr><td colspan="' + (all ? 4 : 3) + '">Total</td><td class="n">' + both(tot.spend) + '</td><td class="n">100%</td><td class="n">' + num(tot.leads) + '</td><td class="n">' + num(tot.ql) + '</td><td class="n">' + pct(tot.qlp) + '</td><td class="n">' + both(tot.cpl) + '</td><td class="n">' + both(tot.cpql) + '</td></tr></tfoot></table></div></section>';
+    h += '</tbody><tfoot><tr><td colspan="' + (all ? 5 : 4) + '">Total</td><td class="n">' + both(tot.spend) + '</td><td class="n">100%</td><td class="n">' + num(tot.leads) + '</td><td class="n">' + num(tot.ql) + '</td><td class="n">' + pct(tot.qlp) + '</td><td class="n">' + both(tot.cpl) + '</td><td class="n">' + both(tot.cpql) + '</td></tr></tfoot></table></div></section>';
 
     // 2. campaign x date spend grid: one row per campaign, one spend column per date
     var days = r.from ? C.dateRange(r.from, r.to) : [];
@@ -653,7 +663,7 @@
       var gridTot = 0;
       camps.forEach(function (x) {
         var lab = campLabel(x.key), sum = 0, line = [lab.full, projName(x.p), CH[x.ch].label];
-        h += '<tr><td class="sticky" title="' + esc(lab.full) + '">' + chDot(x.ch) + '<span class="mono">' + esc(lab.short) + '</span></td>' + (all ? '<td class="muted">' + esc(projName(x.p)) + '</td>' : '') +
+        h += '<tr' + (S._st && S._st[x.key] && !S._st[x.key].on ? ' class="is-off"' : '') + '><td class="sticky" title="' + esc(lab.full) + '">' + chDot(x.ch) + '<span class="mono">' + esc(lab.short) + '</span>' + statusPill(x.key, true) + '</td>' + (all ? '<td class="muted">' + esc(projName(x.p)) + '</td>' : '') +
           days.map(function (d) {
             var v = bySpend[x.key + '|' + d] || 0; sum += v; line.push(Math.round(v));
             return '<td class="n' + (v ? '' : ' zero') + '">' + cell(v) + '</td>';
@@ -828,9 +838,10 @@
         var span = C.dataSpan(S.data);
         if (span.to) { S.sel.day = span.to; S.sel.week = C.weekStart(span.to); S.sel.month = C.monthKey(span.to); }
         saveDraft();
+        S._alertAfter = true;
       }).catch(function (e) {
         S.uploadMsg[kind] = { err: true, text: e.message || String(e) };
-      }).then(function () { setUpdated(); render(); });
+      }).then(function () { setUpdated(); render(); if (S._alertAfter) { S._alertAfter = false; showAlerts(false); } });
     };
     reader.readAsArrayBuffer(file);
   }
@@ -872,6 +883,18 @@
   function viewTargets() {
     var s = S.data.settings;
     var h = '<div class="intro"><h2>Settings</h2><p>Currency, how campaigns and leads are sorted into the GCC projects, and which CRM sources count.</p></div>';
+
+    // alert thresholds
+    var AR = Object.assign(C.defaultAlertRules(), s.alerts || {});
+    var arow = function (k, label, help, step) { return '<label><span>' + label + '</span><input type="number" min="0" step="' + (step || 1) + '" data-alertrule="' + k + '" value="' + esc(AR[k]) + '"><small class="muted">' + help + '</small></label>'; };
+    h += '<section class="panel"><header class="ph"><h2>Attention alerts</h2><span class="ph-note">The pop-up checks the last 7 days each time the dashboard opens and after every upload.</span></header><div class="pad form alert-rules">' +
+      arow('noLeadSpend', 'Spend with no leads (₹)', 'Flag a Google campaign that spends this much in 7 days with no CRM leads.') +
+      arow('cplTimes', 'High CPL (× project average)', 'Flag a campaign whose CPL is this many times its project\'s CPL on the same channel.', 0.1) +
+      arow('noQlLeads', 'Leads with no QL', 'Flag a campaign with at least this many leads in 7 days and none qualified.') +
+      arow('spikeTimes', 'Spend jump (× daily average)', 'Flag a campaign whose spend yesterday was this many times its recent daily average…', 0.1) +
+      arow('spikeMin', 'Spend jump, minimum (₹)', '…and at least this much.') +
+      arow('staleDays', 'Report behind by (days)', 'Flag the Meta report when it is this many days behind the Google report.') +
+      '<p class="small muted">A campaign is also flagged when it stopped spending in the last 3 days.</p></div></section>';
 
     // currency + project matching
     h += '<div class="grid-2"><section class="panel"><header class="ph"><h2>Currency</h2></header><div class="pad form">' +
@@ -919,8 +942,10 @@
   /* ---------------- render & events ---------------- */
   function render() {
     destroyCharts();
+    S._alCache = null;
     setUpdated();
     renderShell();
+    updateAlertBtn();
     var t = S.tab;
     var hasData = S.data && (S.data.spend.length || S.data.leads.length);
     if (['uploads', 'visits', 'targets'].indexOf(t) >= 0 && S.role === 'admin') {
@@ -941,6 +966,56 @@
     clearTimeout(toastTimer);
     toastTimer = setTimeout(function () { el.hidden = true; }, 4200);
   }
+
+  /* ---------------- campaign status and alerts ---------------- */
+  function statusPill(key, small) {
+    var st = S._st && S._st[key];
+    if (!st) return '';
+    var tip = st.how === 'report' ? 'Ad report status: ' + st.st : st.on ? 'Spent on ' + C.fmtDay(st.last) : st.last ? 'Last spend ' + C.fmtDay(st.last) + '; nothing on ' + C.fmtDay(st.to) : 'No spend in the report';
+    if (small) return ' <span class="pill pill-xs ' + (st.on ? 'on' : 'off') + '" title="' + esc(tip) + '">' + (st.on ? 'On' : 'Off') + '</span>';
+    return '<span class="pill ' + (st.on ? 'on' : 'off') + '">' + (st.on ? 'On' : 'Off') + '</span><span class="st-note">' + esc(st.on ? (st.how === 'report' ? st.st : 'spent ' + C.fmtDay(st.last)) : st.last ? 'last spend ' + C.fmtDay(st.last) : st.how === 'report' ? st.st : 'no spend') + '</span>';
+  }
+  function currentAlerts() {
+    if (!S.data) return [];
+    var key = S.proj + '|' + S.data.updatedAt + '|' + JSON.stringify(S.data.settings.alerts || {});
+    if (!S._alCache || S._alCache.key !== key) S._alCache = { key: key, list: C.campaignAlerts(S.data, S.proj) };
+    return S._alCache.list;
+  }
+  function alertMark(key) {
+    var a = currentAlerts().filter(function (x) { return x.c === key; });
+    if (!a.length) return '';
+    return ' <span class="alert-mark lvl-' + a[0].level + '" title="' + esc(a.map(function (x) { return x.title + ': ' + x.detail; }).join('\n')) + '">!</span>';
+  }
+  function updateAlertBtn() {
+    var n = currentAlerts().filter(function (a) { return a.level !== 'info'; }).length, all = currentAlerts().length;
+    var b = $('#alertBtn'); if (!b) return;
+    b.hidden = !all;
+    $('#alertCount').textContent = all;
+    b.classList.toggle('is-info', !n);
+  }
+  function showAlerts(force) {
+    var list = currentAlerts();
+    updateAlertBtn();
+    if (!list.length) { if (force) toast('No campaign needs attention right now.'); return; }
+    var lvlName = { high: 'Act now', medium: 'Worth a look', info: 'For information' };
+    var h = '', cur = '';
+    list.forEach(function (a, i) {
+      if (a.level !== cur) { cur = a.level; h += '<h3 class="al-h lvl-' + cur + '">' + lvlName[cur] + '</h3>'; }
+      var lab = a.c && S.data.campaigns[a.c] ? campLabel(a.c).full : a.c;
+      h += '<div class="al-item lvl-' + a.level + '"><div class="al-main"><div class="al-title">' + esc(a.title) + '</div>' +
+        '<div class="al-meta">' + (a.p ? esc(projName(a.p, true)) : 'All projects') + (lab ? ' · <span class="mono">' + esc(lab) + '</span>' : '') + '</div>' +
+        '<div class="al-detail">' + esc(a.detail) + '</div></div>' +
+        (a.p ? '<button class="btn btn-sm" data-alert="go" data-i="' + i + '">View</button>' : '') + '</div>';
+    });
+    S._alerts = list;
+    var hi = list.filter(function (a) { return a.level === 'high'; }).length;
+    $('#alertTitle').textContent = list.length + (list.length === 1 ? ' item needs' : ' items need') + ' attention';
+    $('#alertSub').textContent = (S.proj === 'all' ? 'All GCC projects' : projName(S.proj, true)) + (hi ? ' · ' + hi + ' to act on now' : '');
+    $('#alertList').innerHTML = h;
+    $('#alertModal').hidden = false;
+    var btn = $('#alertModal .modal-f .btn'); if (btn) btn.focus();
+  }
+  function closeAlerts() { $('#alertModal').hidden = true; }
 
   /* ---------------- downloads: Excel workbook and PDF ---------------- */
   var scriptPromises = {};
@@ -989,7 +1064,7 @@
           if (!fmt) return;
           for (var ri = 1; ri <= range.e.r; ri++) { var c = ws[X.utils.encode_cell({ r: ri, c: ci })]; if (c && c.t === 'n') c.z = fmt; }
         });
-        ws['!cols'] = head.map(function (h, ci) { return { wch: ci === 0 ? (firstColWidth || 22) : Math.max(10, Math.min(16, h.length + 2)) }; });
+        ws['!cols'] = head.map(function (h, ci) { return { wch: ci === 0 ? (firstColWidth || 22) : Math.max(10, Math.min(h === 'Detail' ? 90 : h === 'Issue' ? 40 : h === 'Project' ? 28 : 16, h === 'Detail' ? 90 : h === 'Issue' ? 40 : h === 'Project' ? 28 : h.length + 2)) }; });
         X.utils.book_append_sheet(wb, ws, name.slice(0, 31));
       };
 
@@ -1036,14 +1111,16 @@
       var cg = C.group(F, function (x, kind) { return kind === 'manual' ? null : (x.c || '(untagged)') + '|' + x.ch + '|' + x.p; });
       var cl = Object.keys(cg).map(function (k) { var p = k.split('|'); return { key: p[0], ch: p[1], p: p[2], m: cg[k] }; });
       cl.sort(function (a, b) { return (projOrder(a.p) - projOrder(b.p)) || (CH_ORDER[a.ch] - CH_ORDER[b.ch]) || (b.m.spend - a.m.spend); });
+      var stx = C.campaignStatus(S.data);
       var crow = cl.map(function (x) {
         var c = S.data.campaigns[x.key], m = x.m;
         var name = x.key === '(untagged)' ? (x.ch === 'meta' ? 'Meta leads (no campaign tag in CRM)' : 'Leads with no campaign tag') : (c ? c.name : x.key);
-        return [name, projName(x.p), CH[x.ch] ? CH[x.ch].label : x.ch, c ? c.type : '', R(m.spend), A(m.spend), T.spend && m.spend ? m.spend / T.spend : null, m.leads, m.ql, P(m.qlp),
+        var cst = stx[x.key];
+        return [name, cst ? (cst.on ? 'On' : 'Off') : '', cst && cst.last ? cst.last : '', projName(x.p), CH[x.ch] ? CH[x.ch].label : x.ch, c ? c.type : '', R(m.spend), A(m.spend), T.spend && m.spend ? m.spend / T.spend : null, m.leads, m.ql, P(m.qlp),
           m.leads && m.spend ? R(m.cpl) : null, m.leads && m.spend ? A(m.cpl) : null, m.ql && m.spend ? R(m.cpql) : null, m.ql && m.spend ? A(m.cpql) : null];
       });
-      crow.push(['Total', '', '', '', R(T.spend), A(T.spend), 1, T.leads, T.ql, P(T.qlp), R(T.cpl), A(T.cpl), R(T.cpql), A(T.cpql)]);
-      addSheet('Campaigns', ['Campaign', 'Project', 'Channel', 'Type', 'Spend (INR)', 'Spend (AED)', 'Share of spend %', 'Leads', 'QL', 'QL %', 'CPL (INR)', 'CPL (AED)', 'CPQL (INR)', 'CPQL (AED)'], crow, 44);
+      crow.push(['Total', '', '', '', '', '', R(T.spend), A(T.spend), 1, T.leads, T.ql, P(T.qlp), R(T.cpl), A(T.cpl), R(T.cpql), A(T.cpql)]);
+      addSheet('Campaigns', ['Campaign', 'Status', 'Last day with spend', 'Project', 'Channel', 'Type', 'Spend (INR)', 'Spend (AED)', 'Share of spend %', 'Leads', 'QL', 'QL %', 'CPL (INR)', 'CPL (AED)', 'CPQL (INR)', 'CPQL (AED)'], crow, 44);
 
       // Date-wise spend by campaign, INR and AED
       var days = r.from ? C.dateRange(r.from, r.to) : [];
@@ -1068,6 +1145,10 @@
       var srows = Object.keys(st).sort(function (a, b) { return st[b].all - st[a].all; }).map(function (k) { return [k, st[k].gsearch, st[k].gdg, st[k].meta, st[k].all, T.leads ? st[k].all / T.leads : null]; });
       addSheet('Lead status', ['Status', 'Google Search', 'Google Demand Gen', 'Meta', 'Total leads', 'Share %'], srows, 28);
 
+      var al = C.campaignAlerts(S.data, S.proj);
+      addSheet('Needs attention', ['Priority', 'Project', 'Campaign', 'Issue', 'Detail'], al.length ? al.map(function (a) {
+        return [{ high: 'Act now', medium: 'Worth a look', info: 'For information' }[a.level], a.p ? projName(a.p, true) : 'All projects', a.c && S.data.campaigns[a.c] ? S.data.campaigns[a.c].name : a.c, a.title, a.detail];
+      }) : [['', '', '', 'Nothing needs attention', '']], 14);
       X.writeFile(wb, ctx.base + '.xlsx', { compression: true });
       toast('Excel downloaded.');
     }).catch(function (err) { toast(err.message || 'The Excel download failed.'); });
@@ -1127,6 +1208,15 @@
 
   function bind() {
     $('#loginForm').addEventListener('submit', onLogin);
+    $('#alertBtn').addEventListener('click', function () { showAlerts(true); });
+    $('#alertModal').addEventListener('click', function (e) {
+      if (e.target === $('#alertModal')) { closeAlerts(); return; }
+      var b = e.target.closest('[data-alert]'); if (!b) return;
+      var w = b.getAttribute('data-alert');
+      if (w === 'close') closeAlerts();
+      else if (w === 'go') { var a = S._alerts[+b.getAttribute('data-i')]; closeAlerts(); S.tab = 'campaigns'; S.filter.preset = 'last7'; setProj(a.p); window.scrollTo(0, 0); }
+    });
+    document.addEventListener('keydown', function (e) { if (e.key === 'Escape' && !$('#alertModal').hidden) closeAlerts(); });
     $('#dlBtn').addEventListener('click', function (e) { e.stopPropagation(); var m = $('#dlMenu'); m.hidden = !m.hidden; $('#dlBtn').setAttribute('aria-expanded', String(!m.hidden)); });
     document.addEventListener('click', function (e) {
       var dl = e.target.closest('[data-dl]'), menu = $('#dlMenu');
@@ -1141,6 +1231,7 @@
       if (tb) { e.preventDefault(); S.tab = tb.getAttribute('data-tab'); render(); window.scrollTo(0, 0); return; }
       var pr = e.target.closest('[data-preset]');
       if (pr) { S.filter.preset = pr.getAttribute('data-preset'); if (S.filter.preset === 'custom') { var r = range(); S.filter.from = S.filter.from || r.from; S.filter.to = S.filter.to || r.to; } render(); return; }
+      if (e.target.closest('[data-alert="open"]')) { showAlerts(true); return; }
       var gc = e.target.closest('[data-gridcur]');
       if (gc) { S.gridCur = gc.getAttribute('data-gridcur'); render(); return; }
       var pj = e.target.closest('tr[data-proj]');
@@ -1201,6 +1292,12 @@
         if (t.value) pl[key] = t.value;
         if (pl.end < pl.start) { var y = pl.start; pl.start = pl.end; pl.end = y; }
         saveDraft(); render(); return;
+      }
+      if (t.matches('[data-alertrule]')) {
+        var ak = t.getAttribute('data-alertrule'), av = +t.value;
+        if (!(av >= 0)) { toast('Enter a number.'); render(); return; }
+        S.data.settings.alerts = Object.assign({}, S.data.settings.alerts || {}); S.data.settings.alerts[ak] = av;
+        saveDraft(); updateAlertBtn(); toast('Alert rule saved. Publish so the view-only login uses it too.'); return;
       }
       if (t.matches('[data-kw]')) {
         var kp = C.projectById(S.data, t.getAttribute('data-kw'));
