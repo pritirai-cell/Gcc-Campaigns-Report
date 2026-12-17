@@ -107,6 +107,8 @@
     d.settings = Object.assign({}, base.settings, d.settings || {});
     d.settings.mapping = Object.assign({}, d.settings.mapping || base.settings.mapping);
     if (!Array.isArray(d.projects) || !d.projects.length) d.projects = base.projects;
+    // Projects added to the defaults later (for example Binghatti The Arts District) join older saved data.
+    base.projects.forEach(function (bp) { if (!d.projects.some(function (x) { return x.id === bp.id; })) d.projects.push(bp); });
     d.projects.forEach(function (p) {
       p.keywords = Array.isArray(p.keywords) ? p.keywords : [];
       p.plan = Object.assign(C.emptyPlan(), p.plan || {});
@@ -616,8 +618,8 @@
       '<span class="small muted push">On = spent on the last day of its ad report' + (Object.keys(S.data.campaigns).some(function (k) { return S.data.campaigns[k].st; }) ? ', or marked Enabled / Active in it' : '') + '.</span></section>';
 
     // 1. campaign performance
-    h += '<section class="panel"><header class="ph"><h2>Campaign performance</h2><span class="ph-note">Google campaigns are matched to CRM leads by campaign name. Meta leads arrive without a campaign tag, so Meta campaigns show spend only and Meta leads sit on one line per project.</span></header>' +
-      '<div class="tw"><table class="t"><thead><tr><th>Campaign</th><th>Status</th>' + (all ? '<th>Project</th>' : '') + '<th>Channel</th><th>Type</th><th class="n">Spend</th><th class="n">Share of spend</th><th class="n">Leads</th><th class="n">QL</th><th class="n">QL %</th><th class="n">CPL</th><th class="n">CPQL</th></tr></thead><tbody>';
+    h += '<section class="panel"><header class="ph"><h2>Campaign performance</h2><span class="ph-note">Google campaigns are matched to CRM leads by campaign name. Meta leads arrive without a campaign tag, so Meta campaigns show spend only and Meta leads sit on one line per project. Dead QL = qualified leads that are now Dead (already counted in QL).</span></header>' +
+      '<div class="tw"><table class="t"><thead><tr><th>Campaign</th><th>Status</th>' + (all ? '<th>Project</th>' : '') + '<th>Channel</th><th>Type</th><th class="n">Spend</th><th class="n">Share of spend</th><th class="n">Leads</th><th class="n">QL</th><th class="n">QL %</th><th class="n">Unqualified</th><th class="n">Dead QL</th><th class="n">TBD</th><th class="n">CPL</th><th class="n">CPQL</th></tr></thead><tbody>';
     list.forEach(function (x) {
       var untag = x.key === '(untagged)';
       var lab = untag ? { short: x.ch === 'meta' ? 'Meta leads (no campaign tag in CRM)' : 'Leads with no campaign tag', full: '' } : campLabel(x.key);
@@ -629,9 +631,10 @@
         '<td>' + chDot(x.ch) + esc(CH[x.ch].short) + '</td><td class="muted">' + esc(c ? c.type : '') + '</td>' +
         '<td class="n">' + (noSpend ? '–' : both(x.m.spend)) + '</td><td class="n muted">' + (noSpend || !tot.spend ? '–' : pct(x.m.spend / tot.spend)) + '</td>' +
         '<td class="n strong">' + (na ? '<span class="muted">n/a</span>' : num(x.m.leads)) + '</td><td class="n">' + (na ? '<span class="muted">n/a</span>' : num(x.m.ql)) + '</td><td class="n">' + pct(x.m.qlp) + '</td>' +
+        '<td class="n">' + (na ? '<span class="muted">n/a</span>' : num(x.m.uq)) + '</td><td class="n">' + (na ? '<span class="muted">n/a</span>' : num(x.m.dql)) + '</td><td class="n">' + (na ? '<span class="muted">n/a</span>' : num(x.m.tbd)) + '</td>' +
         '<td class="n">' + (x.m.leads && x.m.spend ? both(x.m.cpl) : '–') + '</td><td class="n">' + (x.m.ql && x.m.spend ? both(x.m.cpql) : '–') + '</td></tr>';
     });
-    h += '</tbody><tfoot><tr><td colspan="' + (all ? 5 : 4) + '">Total</td><td class="n">' + both(tot.spend) + '</td><td class="n">100%</td><td class="n">' + num(tot.leads) + '</td><td class="n">' + num(tot.ql) + '</td><td class="n">' + pct(tot.qlp) + '</td><td class="n">' + both(tot.cpl) + '</td><td class="n">' + both(tot.cpql) + '</td></tr></tfoot></table></div></section>';
+    h += '</tbody><tfoot><tr><td colspan="' + (all ? 5 : 4) + '">Total</td><td class="n">' + both(tot.spend) + '</td><td class="n">100%</td><td class="n">' + num(tot.leads) + '</td><td class="n">' + num(tot.ql) + '</td><td class="n">' + pct(tot.qlp) + '</td><td class="n">' + num(tot.uq) + '</td><td class="n">' + num(tot.dql) + '</td><td class="n">' + num(tot.tbd) + '</td><td class="n">' + both(tot.cpl) + '</td><td class="n">' + both(tot.cpql) + '</td></tr></tfoot></table></div></section>';
 
     // 2. campaign x date spend grid: one row per campaign, one spend column per date
     var days = r.from ? C.dateRange(r.from, r.to) : [];
@@ -801,6 +804,14 @@
     document.body.appendChild(inp);
     inp.click();
   }
+  function rematchCampaigns() {
+    var n = 0;
+    Object.keys(S.data.campaigns).forEach(function (k) {
+      var c = S.data.campaigns[k]; if (c.pFixed) return;
+      var np = C.matchProject(c.name, S.data.projects); if (np !== c.p) { c.p = np; n++; }
+    });
+    return n;
+  }
   function handleFile(kind, file) {
     var reader = new FileReader();
     reader.onerror = function () { S.uploadMsg[kind] = { err: true, text: 'Could not read the file.' }; render(); };
@@ -818,13 +829,15 @@
         var table = C.readTable(buf, file.name, X);
         if (kind === 'crm') {
           var p = C.parseCRM(table, S.data.settings, S.data.projects);
+          (p.newProjects || []).forEach(function (np) { S.data.projects.push(np); });
+          if (p.newProjects && p.newProjects.length) rematchCampaigns();
           C.mergeLeads(S.data, p, file.name);
           var drop = [];
           if (p.dropped.otherProject) drop.push(p.dropped.otherProject + ' from non-GCC projects skipped');
           if (p.dropped.duplicate) drop.push(p.dropped.duplicate + ' duplicate lead numbers skipped');
           var unmapped = Object.keys(p.sources).filter(function (s) { return !S.data.settings.mapping[s.toLowerCase()]; });
           var perP = S.data.projects.filter(function (x) { return p.perProject[x.id]; }).map(function (x) { return x.name + ' ' + p.perProject[x.id]; });
-          S.uploadMsg.crm = { text: 'Read ' + p.total + ' GCC leads, ' + C.fmtDay(p.from) + ' to ' + C.fmtDayY(p.to) + ' (' + perP.join(', ') + ').' + (drop.length ? ' ' + drop.join(', ') + '.' : '') + (unmapped.length ? ' Not counted (not performance marketing): ' + unmapped.join(', ') + '.' : '') };
+          S.uploadMsg.crm = { text: 'Read ' + p.total + ' GCC leads, ' + C.fmtDay(p.from) + ' to ' + C.fmtDayY(p.to) + ' (' + perP.join(', ') + ').' + (p.newProjects && p.newProjects.length ? ' NEW PROJECT added: ' + p.newProjects.map(function (x) { return x.name + ' (' + x.city + ')'; }).join(', ') + '. Check its keywords under Settings so its campaigns match.' : '') + (drop.length ? ' ' + drop.join(', ') + '.' : '') + (unmapped.length ? ' Not counted (not performance marketing): ' + unmapped.join(', ') + '.' : '') };
         } else {
           var sp = C.parseSpend(table, kind, S.data.projects);
           C.mergeSpend(S.data, sp, kind, file.name);
@@ -833,6 +846,8 @@
           var gccSpend = 0; sp.rows.forEach(function (x) { var c = S.data.campaigns[x.c]; if (c && c.p) gccSpend += x.v; });
           S.uploadMsg[kind] = { text: 'Read ' + sp.rows.length + ' campaign-days, ' + C.fmtDay(sp.from) + ' to ' + C.fmtDayY(sp.to) + ', ' + inr(sp.total) + ' in the file (money read from "' + sp.mapping.cost + '"). ' +
             gccN + ' of ' + ck.length + ' campaigns matched a GCC project, ' + bothInline(gccSpend) + '.' + (gccN < ck.length ? ' The rest are left out; assign them under Settings if any belong to a GCC project.' : '') + (perDay > 500000 ? ' Check this: that is over ₹5 L a day.' : '') };
+          var newCamps = ck.filter(function (k) { var c = S.data.campaigns[k]; return c && !c.p && !c.pFixed && C.isGccCity(c.name); });
+          if (newCamps.length) S.uploadMsg[kind].text += ' POSSIBLE NEW PROJECT: ' + newCamps.length + ' campaign' + (newCamps.length > 1 ? 's' : '') + ' with a UAE city in the name match no project (' + newCamps.slice(0, 3).map(function (k) { return S.data.campaigns[k].name; }).join(', ') + (newCamps.length > 3 ? '…' : '') + '). Add the project under Settings.';
         }
         S.data.updatedAt = new Date().toISOString();
         var span = C.dataSpan(S.data);
@@ -904,7 +919,7 @@
     S.data.projects.forEach(function (p) {
       h += '<tr><td>' + esc(p.name) + '</td><td>' + esc(p.city) + '</td><td><input class="cell kw" data-kw="' + esc(p.id) + '" value="' + esc(p.keywords.join(', ')) + '"></td></tr>';
     });
-    h += '</tbody></table></div><div class="pad"><div class="actions"><button class="btn btn-sm" data-act="rematch">Re-match campaigns now</button><span class="small muted">Leads are matched when the CRM file is uploaded, so re-upload it after changing keywords.</span></div></div></section></div>';
+    h += '</tbody></table></div><div class="pad form"><p class="small"><strong>Add a project</strong> (new projects in the CRM file are also added automatically)</p><div class="row3"><label><span>Name</span><input id="npName" placeholder="Project name"></label><label><span>City</span><input id="npCity" placeholder="Dubai"></label><label><span>Keywords</span><input id="npKw" placeholder="comma separated"></label></div><div class="actions"><button class="btn btn-sm btn-ink" data-act="addProject">Add project</button></div></div><div class="pad"><div class="actions"><button class="btn btn-sm" data-act="rematch">Re-match campaigns now</button><span class="small muted">Leads are matched when the CRM file is uploaded, so re-upload it after changing keywords.</span></div></div></section></div>';
 
     // campaign -> project
     var keys = Object.keys(S.data.campaigns);
@@ -1116,11 +1131,11 @@
         var c = S.data.campaigns[x.key], m = x.m;
         var name = x.key === '(untagged)' ? (x.ch === 'meta' ? 'Meta leads (no campaign tag in CRM)' : 'Leads with no campaign tag') : (c ? c.name : x.key);
         var cst = stx[x.key];
-        return [name, cst ? (cst.on ? 'On' : 'Off') : '', cst && cst.last ? cst.last : '', projName(x.p), CH[x.ch] ? CH[x.ch].label : x.ch, c ? c.type : '', R(m.spend), A(m.spend), T.spend && m.spend ? m.spend / T.spend : null, m.leads, m.ql, P(m.qlp),
+        return [name, cst ? (cst.on ? 'On' : 'Off') : '', cst && cst.last ? cst.last : '', projName(x.p), CH[x.ch] ? CH[x.ch].label : x.ch, c ? c.type : '', R(m.spend), A(m.spend), T.spend && m.spend ? m.spend / T.spend : null, m.leads, m.ql, P(m.qlp), m.uq, m.dql, m.tbd,
           m.leads && m.spend ? R(m.cpl) : null, m.leads && m.spend ? A(m.cpl) : null, m.ql && m.spend ? R(m.cpql) : null, m.ql && m.spend ? A(m.cpql) : null];
       });
-      crow.push(['Total', '', '', '', '', '', R(T.spend), A(T.spend), 1, T.leads, T.ql, P(T.qlp), R(T.cpl), A(T.cpl), R(T.cpql), A(T.cpql)]);
-      addSheet('Campaigns', ['Campaign', 'Status', 'Last day with spend', 'Project', 'Channel', 'Type', 'Spend (INR)', 'Spend (AED)', 'Share of spend %', 'Leads', 'QL', 'QL %', 'CPL (INR)', 'CPL (AED)', 'CPQL (INR)', 'CPQL (AED)'], crow, 44);
+      crow.push(['Total', '', '', '', '', '', R(T.spend), A(T.spend), 1, T.leads, T.ql, P(T.qlp), T.uq, T.dql, T.tbd, R(T.cpl), A(T.cpl), R(T.cpql), A(T.cpql)]);
+      addSheet('Campaigns', ['Campaign', 'Status', 'Last day with spend', 'Project', 'Channel', 'Type', 'Spend (INR)', 'Spend (AED)', 'Share of spend %', 'Leads', 'QL', 'QL %', 'Unqualified', 'Dead QL', 'TBD', 'CPL (INR)', 'CPL (AED)', 'CPQL (INR)', 'CPQL (AED)'], crow, 44);
 
       // Date-wise spend by campaign, INR and AED
       var days = r.from ? C.dateRange(r.from, r.to) : [];
@@ -1262,12 +1277,17 @@
         S.data.manual = S.data.manual.filter(function (x) { return String(x.id) !== id; }); saveDraft(); render();
       } else if (act === 'resetPlan') {
         var rp = C.projectById(S.data, S.proj); if (rp) { rp.plan = C.emptyPlan(); saveDraft(); render(); }
+      } else if (act === 'addProject') {
+        var an = ($('#npName').value || '').trim(), ac = ($('#npCity').value || '').trim(), ak = ($('#npKw').value || '').split(',').map(function (x) { return x.trim().toLowerCase(); }).filter(Boolean);
+        if (!an) { toast('Enter the project name.'); return; }
+        var aid = C.slug(an + ' ' + ac);
+        if (C.projectById(S.data, aid)) { toast('That project already exists.'); return; }
+        if (!ak.length) ak = [C.campaignKey(an).replace(/-/g, ' ')];
+        S.data.projects.push({ id: aid, name: an, city: ac, keywords: ak, plan: C.emptyPlan() });
+        var mv = rematchCampaigns();
+        saveDraft(); toast('Project added' + (mv ? ', ' + mv + ' campaign' + (mv > 1 ? 's' : '') + ' matched' : '') + '. Re-upload the CRM file to pick up its leads, then publish.'); render();
       } else if (act === 'rematch') {
-        var n = 0;
-        Object.keys(S.data.campaigns).forEach(function (k) {
-          var c = S.data.campaigns[k]; if (c.pFixed) return;
-          var np = C.matchProject(c.name, S.data.projects); if (np !== c.p) { c.p = np; n++; }
-        });
+        var n = rematchCampaigns();
         saveDraft(); toast(n ? n + ' campaign' + (n > 1 ? 's' : '') + ' moved to a different project.' : 'No campaign changed project.'); render();
       }
     });
