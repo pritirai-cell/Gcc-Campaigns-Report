@@ -31,6 +31,7 @@
     return [
       { id: 'tiger-downtown-ajman', name: 'Tiger Downtown', city: 'Ajman', keywords: ['tiger downtown', 'downtown ajman'] },
       { id: 'binghatti-dubai', name: 'Binghatti Properties Projects', city: 'Dubai', keywords: ['binghatti'] },
+      { id: 'binghatti-arts-district-dubai', name: 'Binghatti The Arts District', city: 'Dubai', keywords: ['binghatti the arts district', 'binghatti arts district', 'arts district'] },
       { id: 'marsa-al-arab-sharjah', name: 'Al Majid Marsa Al Arab', city: 'Sharjah', keywords: ['marsa al arab', 'al majid'] },
       { id: 'azizi-florence-sharjah', name: 'Azizi Florence', city: 'Sharjah', keywords: ['azizi florence', 'florence'] },
       { id: 'lilac-damac-dubai', name: 'Lilac By Damac', city: 'Dubai', keywords: ['lilac'] },
@@ -77,6 +78,28 @@
       });
     });
     return best;
+  }
+  var GCC_CITIES = ['abu dhabi', 'ras al khaimah', 'umm al quwain', 'fujairah', 'dubai', 'sharjah', 'ajman', 'rak', 'uae'];
+  function isGccCity(text) {
+    var k = '-' + campaignKey(text) + '-';
+    return GCC_CITIES.some(function (c) { return k.indexOf('-' + campaignKey(c) + '-') >= 0; });
+  }
+  function slug(text) { return campaignKey(text) || 'project'; }
+  // Builds a new project from a CRM "Project Name" such as "Downtown One By Samana Jebel Ali Dubai".
+  function projectFromName(rawName, cityHint) {
+    var name = String(rawName || '').replace(/\s+/g, ' ').trim(), city = '';
+    var words = name.split(' ');
+    for (var n = 3; n >= 1 && !city; n--) {
+      var tail = words.slice(-n).join(' ');
+      if (words.length > n && GCC_CITIES.indexOf(tail.toLowerCase()) >= 0) { city = tail; words = words.slice(0, -n); }
+    }
+    if (!city) city = String(cityHint || '').trim();
+    var base = words.join(' ');
+    var pretty = function (t) { return t.replace(/\b([a-z])/g, function (m) { return m.toUpperCase(); }); };
+    var kws = [campaignKey(base).replace(/-/g, ' ')];
+    if (city) kws.push(campaignKey(base + ' ' + city).replace(/-/g, ' '));
+    kws = kws.filter(function (k, i) { return k && kws.indexOf(k) === i; });
+    return { id: slug(base + ' ' + city), name: base === base.toLowerCase() ? pretty(base) : base, city: pretty(city), keywords: kws, plan: emptyPlan(), auto: true };
   }
   function projectById(data, id) { return ((data && data.projects) || []).filter(function (p) { return p.id === id; })[0] || null; }
 
@@ -323,11 +346,12 @@
       created: col('created at date', 'created at', 'created date', 'created on'),
       camp: col('campaign_name', 'campaign name'), adset: col('ads set name', 'ads_set_name'),
       enq: col('enquiry'), proj: col('project name'),
-      cust: col('customer'), dr: col('dead reason'), drc: col('dead reason comments'), vis: col('visited'),
+      pcity: col('project city'), cust: col('customer'), dr: col('dead reason'), drc: col('dead reason comments'), vis: col('visited'),
       strat: col('ad strategy')
     };
     if (C.created < 0) throw new Error('The CRM file has no "Created At" or "Created At Date" column.');
     var seen = {}, agg = {}, n = 0, dropped = { otherProject: 0, noDate: 0, duplicate: 0 }, sources = {}, perProject = {};
+    var plist = (projects || []).slice(), newProjects = [], skippedNames = {};
     var get = function (r, i) { return i >= 0 && r[i] != null ? String(r[i]).trim() : ''; };
     for (var i = h.headerRow + 1; i < rows.length; i++) {
       var r = rows[i];
@@ -337,8 +361,18 @@
       if (seen[id]) { dropped.duplicate++; continue; }
       seen[id] = 1;
       // Project: from the CRM project name / enquiry first, then from the campaign name.
-      var pid = matchProject(get(r, C.proj) + ' ' + get(r, C.enq), projects) || matchProject(get(r, C.camp), projects);
-      if (!pid) { dropped.otherProject++; continue; }
+      var pid = matchProject(get(r, C.proj) + ' ' + get(r, C.enq), plist) || matchProject(get(r, C.camp), plist);
+      if (!pid) {
+        // A project name we do not know yet. If it is a GCC project (UAE city in its name or Project City) add it automatically.
+        var pn = get(r, C.proj) || get(r, C.enq);
+        if (pn && (isGccCity(pn) || isGccCity(get(r, C.pcity)))) {
+          var np = projectFromName(pn, get(r, C.pcity));
+          var same = plist.filter(function (x) { return x.id === np.id; })[0];
+          if (!same) { plist.push(np); newProjects.push(np); same = np; }
+          else if (same.keywords.indexOf(campaignKey(pn).replace(/-/g, ' ')) < 0 && matchProject(pn, [same]) !== same.id) same.keywords.push(campaignKey(pn).replace(/-/g, ' '));
+          pid = same.id;
+        } else { dropped.otherProject++; if (pn) skippedNames[pn] = (skippedNames[pn] || 0) + 1; continue; }
+      }
       var d = parseDate(get(r, C.created));
       if (!d) { dropped.noDate++; continue; }
       var src = get(r, C.src) || '(blank)';
@@ -349,7 +383,7 @@
       var ck = campaignKey(get(r, C.camp));
       if (!ck && get(r, C.adset)) ck = campaignKey(get(r, C.adset).replace(/[-_\s]+\d+$/, '')); // "Tiger-Downtown-Ajman-d-yb-128" -> campaign
       if (!ck && get(r, C.strat)) {
-        var pp = (projects || []).filter(function (x) { return x.id === pid; })[0];
+        var pp = plist.filter(function (x) { return x.id === pid; })[0];
         ck = campaignKey((pp ? pp.name + ' ' + pp.city + '-' : '') + get(r, C.strat));
       }
       var isTest = status.toLowerCase() === 'test lead' || get(r, C.sub).toLowerCase() === 'test lead' || /\btest\b/i.test(get(r, C.drc)) || /\btest\b/i.test(get(r, C.cust));
@@ -372,7 +406,7 @@
       if (!to || p[0] > to) to = p[0];
     });
     out.sort(function (a, b) { return a.d < b.d ? -1 : a.d > b.d ? 1 : 0; });
-    return { rows: out, from: from, to: to, total: n, dropped: dropped, sources: sources, perProject: perProject };
+    return { rows: out, from: from, to: to, total: n, dropped: dropped, sources: sources, perProject: perProject, newProjects: newProjects, skippedNames: skippedNames };
   }
 
   /* ---------- merging ---------- */
@@ -403,7 +437,7 @@
     var m = settings.mapping[String(row.src).toLowerCase()];
     return m || 'other';
   }
-  function emptyM() { return { spend: 0, leads: 0, ql: 0, uq: 0, tbd: 0, sv: 0, eoi: 0, bk: 0, other: 0, crmVis: 0 }; }
+  function emptyM() { return { spend: 0, leads: 0, ql: 0, dql: 0, uq: 0, tbd: 0, sv: 0, eoi: 0, bk: 0, other: 0, crmVis: 0 }; }
   function derive(m) {
     var hasSpend = m.spend > 0;
     m.cpl = m.leads && hasSpend ? m.spend / m.leads : null;
@@ -452,7 +486,7 @@
       var m = get(k);
       if (!countLead(r.ch)) { m.other += r.n; return; }
       m.leads += r.n;
-      if (r.q === 'Q') m.ql += r.n; else if (r.q === 'UQ') m.uq += r.n; else m.tbd += r.n;
+      if (r.q === 'Q') { m.ql += r.n; if (String(r.st).toLowerCase() === 'dead') m.dql += r.n; } else if (r.q === 'UQ') m.uq += r.n; else m.tbd += r.n;
       m.crmVis += r.vis ? r.n : 0;
     });
     F.manual.forEach(function (r) {
@@ -615,6 +649,20 @@
       F.leads.some(function (l) { if (l.c === ck) { pid = l.p; return true; } return false; });
       if (m.leads) add('info', pid, ck, 'Leads from a campaign missing in the spend report', m.leads + (m.leads === 1 ? ' lead' : ' leads') + ' in 7 days ' + (m.leads === 1 ? 'is' : 'are') + ' tagged "' + ck + '", which is not in the Google report. Check the campaign name.', 'orphan');
     });
+    // 6b. campaigns that look like a GCC project (UAE city in the name) but match no project
+    var newp = {};
+    Object.keys(data.campaigns).forEach(function (k) {
+      var c = data.campaigns[k];
+      if (c.p || c.pFixed || !isGccCity(c.name)) return;
+      var sp = 0; data.spend.forEach(function (r) { if (r.c === k) sp += r.v; });
+      if (sp > 0) newp[k] = sp;
+    });
+    var nk = Object.keys(newp);
+    if (nk.length && (!onlyProject || onlyProject === 'all')) {
+      nk.sort(function (a, b) { return newp[b] - newp[a]; });
+      out.push({ level: 'medium', p: '', c: '', kind: 'newproj', title: 'New project in the spend report?',
+        detail: nk.length + (nk.length === 1 ? ' campaign has' : ' campaigns have') + ' spend but no project: ' + nk.slice(0, 4).map(function (k) { return data.campaigns[k].name; }).join(', ') + (nk.length > 4 ? ' and ' + (nk.length - 4) + ' more' : '') + '. Add the project under Settings → Add a project; until then this spend is left out of every number.' });
+    }
     // 7. stale reports
     if (gTo && mTo && dayDiff(mTo, gTo) >= R.staleDays) add('info', '', '', 'Meta report is behind', 'Meta spend runs to ' + fmtDay(mTo) + ', Google to ' + fmtDay(gTo) + '. Upload the latest Meta report.', 'stale');
     var rank = { high: 0, medium: 1, info: 2 };
@@ -631,7 +679,7 @@
     campaignKey: campaignKey, leadChannel: leadChannel, facts: facts, group: group, total: total,
     periodKey: periodKey, periodsBetween: periodsBetween, periodBounds: periodBounds, periodLabel: periodLabel,
     dataSpan: dataSpan, planTotals: planTotals, planTotalsFor: planTotalsFor, projectPlans: projectPlans, emptyM: emptyM, derive: derive,
-    emptyPlan: emptyPlan, campaignStatus: campaignStatus, campaignAlerts: campaignAlerts, defaultAlertRules: defaultAlertRules, defaultProjects: defaultProjects, matchProject: matchProject, projectById: projectById
+    emptyPlan: emptyPlan, campaignStatus: campaignStatus, campaignAlerts: campaignAlerts, defaultAlertRules: defaultAlertRules, defaultProjects: defaultProjects, matchProject: matchProject, projectById: projectById, projectFromName: projectFromName, isGccCity: isGccCity, slug: slug
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.GCCCore = api;

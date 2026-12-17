@@ -339,6 +339,9 @@
     { k: 'leads', label: 'Leads', f: num },
     { k: 'ql', label: 'QL', f: num },
     { k: 'qlp', label: 'QL %', f: pct },
+    { k: 'uq', label: 'Unqualified', f: num },
+    { k: 'dql', label: 'Dead QL', f: num },
+    { k: 'tbd', label: 'TBD', f: num },
     { k: 'cpl', label: 'CPL', f: both },
     { k: 'cpql', label: 'CPQL', f: both },
     { k: 'sv', label: 'Site visits', f: num },
@@ -373,8 +376,8 @@
     var r = range(), F = C.facts(S.data, { from: r.from, to: r.to, ch: S.filter.ch, p: S.proj });
     var t = C.total(F);
     var h = filterBar();
-    var qlNote = t.leads ? pct(t.qlp) + ' of leads' : '';
-    var tbdNote = t.tbd ? num(t.tbd) + ' TBD (to be decided)' : '';
+    var qlNote = t.leads ? pct(t.qlp) + ' of leads' + (t.dql ? ' · ' + num(t.dql) + ' now Dead' : '') : '';
+    var tbdNote = [t.uq ? num(t.uq) + ' Unqualified' : '', t.tbd ? num(t.tbd) + ' TBD' : ''].filter(Boolean).join(' · ');
     h += '<section class="kpis">' +
       kpi('Spend', both(t.spend), F.spend.length ? 'Google + Meta ads' : 'No spend in range') +
       kpi('Leads', num(t.leads), tbdNote) +
